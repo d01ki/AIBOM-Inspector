@@ -103,6 +103,13 @@ class ScanStats(BaseModel):
         description="Every file read; kept in memory to tell a moved file from an edited one.",
     )
     vuln_lookup: VulnLookup = Field(default_factory=VulnLookup)
+    lockfiles_unparsed: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Lockfiles present in the repository in a format the scanner does not parse "
+            "(repo-relative), e.g. pnpm-lock.yaml. Their packages are not inventoried."
+        ),
+    )
 
 
 class Inventory(BaseModel):
