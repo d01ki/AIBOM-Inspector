@@ -36,3 +36,6 @@ inventory.json
 aibom-out/
 # Evidence written by scripts/verify.py and scripts/verify_ui.py
 verify-out/
+
+# Pinned public repositories fetched for the Arsenal walkthrough
+/.arsenal-cache/

@@ -4,7 +4,7 @@
 # Run:    docker run -p 8000:8000 aibom-inspector
 # The container needs git (for shallow-cloning target repos). It never executes
 # the cloned code — the scanner is static.
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 # git is required by the clone step; nothing else at runtime.
 RUN apt-get update \
@@ -14,6 +14,9 @@ RUN apt-get update \
 WORKDIR /app
 
 # Install the package with the server extra first (better layer caching).
+COPY docker-requirements.txt ./
+RUN pip install --no-cache-dir -r docker-requirements.txt
+
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
 COPY web ./web
@@ -30,7 +33,7 @@ COPY tests/fixtures/xfile-py-baseline ./tests/fixtures/xfile-py-baseline
 COPY tests/fixtures/xfile-py-candidate ./tests/fixtures/xfile-py-candidate
 COPY tests/fixtures/xfile-ts-baseline ./tests/fixtures/xfile-ts-baseline
 COPY tests/fixtures/xfile-ts-candidate ./tests/fixtures/xfile-ts-candidate
-RUN pip install --no-cache-dir ".[server]"
+RUN pip install --no-cache-dir --no-build-isolation --no-deps . && pip check
 
 # Run as a non-root user. /out is the writable artifact drop for bind mounts,
 # so a read-only source mount at /work never blocks report writing.

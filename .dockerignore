@@ -1,0 +1,6 @@
+.git
+.arsenal-cache
+aibom-out
+__pycache__
+.pytest_cache
+.venv

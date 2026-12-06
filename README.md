@@ -58,18 +58,70 @@ Rules are deterministic, with no LLM in the loop, and are mapped to the
 OWASP Top 10 for LLM Applications. Every finding carries file and line
 evidence and a fix.
 
-## Try it locally
+## Run locally with Docker
+
+Start Docker Desktop or a Docker Engine with Compose v2. On Windows, run
+the Bash commands below in WSL with Docker Desktop integration enabled.
+Run the commands from the root of this repository.
+
+### Web UI with Docker Compose
 
 ```bash
-git clone https://github.com/d01ki/AIBOM-Inspector && cd AIBOM-Inspector
-./aibom demo        # offline: sample scan + same-components drift demo
-./aibom ui          # web UI at http://localhost:8000
-./aibom scan https://github.com/owner/repo
-./aibom diff baseline/ candidate/ --fail-on high
+docker compose up -d --build --wait aibom
 ```
 
-`./aibom` builds and runs the Docker image (Windows: `.\aibom.ps1`). Without
-Docker: `pip install -e ".[server]"`, then `aibom scan .` or `aibom serve`.
+Open [http://localhost:8000](http://localhost:8000). For the verified Arsenal
+scan, enter `https://github.com/vercel/ai-chatbot` as the repository URL and
+`a8989b522fa3672a2ae52f053105e40993b36ca1` as the commit. Choose **Analyze
+repository**, then open **AI usage map**. Stop with `docker compose down`.
+If port 8000 is busy, prefix the startup command with `AIBOM_PORT=8080` and open
+port 8080.
+
+### Launcher shortcuts
+
+Choose one launcher command based on the result you want:
+
+```bash
+./aibom ui                                  # Web UI at http://localhost:8000
+./aibom scan https://github.com/vercel/ai-chatbot  # One scan in the terminal
+```
+
+`./aibom ui` starts the UI in the foreground as an alternative to Compose.
+Stop it with Ctrl+C. `./aibom scan` starts its own Docker container and scans
+the repository's default branch. Both commands need Docker running, and
+scanning a public URL needs access to its Git host.
+
+### Arsenal live scans and offline fallback
+
+Verified public repositories were [Vercel AI Chatbot](https://github.com/vercel/ai-chatbot),
+[Open WebUI Pipelines](https://github.com/open-webui/pipelines), and
+[Azure AI Search RAG](https://github.com/Azure-Samples/azure-search-openai-demo).
+
+Run this once while online to fetch all three repositories at their pinned
+commits and build the same image used by the web UI:
+
+```bash
+bash scripts/arsenal.sh prepare
+```
+
+At the venue, run a fresh scan of any prepared checkout. Docker blocks network
+access and writes a self-contained HTML graph and JSON inventory to `aibom-out/`.
+
+```bash
+bash scripts/arsenal.sh scan chatbot
+bash scripts/arsenal.sh scan pipelines
+bash scripts/arsenal.sh scan rag
+```
+
+Open the matching `aibom-out/arsenal-<pattern>.html` in a browser. Generate the
+reports before travelling as a fallback if Docker Desktop cannot start.
+See the [Arsenal walkthrough](docs/arsenal-demo.md) for repository URLs, commits,
+what to show in each graph, and how to preserve the tested Docker image.
+
+The launchers are also available as `./aibom` and `.\aibom.ps1`.
+For a Python installation, run `pip install -e ".[server]"`, then
+`aibom scan .` or `aibom serve`.
+
 
 ## Documentation
 

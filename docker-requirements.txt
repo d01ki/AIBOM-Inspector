@@ -1,0 +1,29 @@
+# Build backend and dependencies for the pinned Python image.
+hatchling==1.33.0
+packaging==26.4
+pathspec==1.1.1
+pluggy==1.7.0
+tomlkit==0.15.3
+trove-classifiers==2026.9.21.13
+
+# Runtime and server extra, including transitive dependencies.
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+fastapi==0.165.1
+h11==0.16.0
+idna==3.21
+markdown-it-py==4.3.0
+mdurl==0.1.2
+opentelemetry-api==1.46.1
+pydantic==2.14.4
+pydantic_core==2.50.5
+Pygments==2.21.0
+rich==15.0.0
+shellingham==1.5.4
+starlette==1.10.0
+typer==0.29.3
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+uvicorn==0.55.0
