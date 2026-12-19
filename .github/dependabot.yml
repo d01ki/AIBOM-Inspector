@@ -1,0 +1,11 @@
+# Keeps the commit-SHA pins in .github/workflows current: Dependabot opens a
+# PR that moves both the SHA and its "# vX" comment when an action releases.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

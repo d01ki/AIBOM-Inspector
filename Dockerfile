@@ -43,7 +43,8 @@ RUN useradd --create-home --uid 10001 aibom \
 USER aibom
 ENV AIBOM_OUTPUT_DIR="/out"
 
-ENV AIBOM_CORS_ORIGINS="*"
+# CORS stays off: the bundled UI is same-origin. To call this backend from a
+# page on another site, run with -e AIBOM_CORS_ORIGINS=https://that.site
 # So `aibom serve` (e.g. from the interactive menu) binds reachably in Docker.
 ENV AIBOM_HOST="0.0.0.0"
 # Serve the bundled UI at / (the package install doesn't keep web/ beside the code).

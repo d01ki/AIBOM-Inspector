@@ -357,12 +357,20 @@ and asks for its address — the **Analysis backend** field, remembered in the
 browser, or `?api=https://backend.example.com` for a shareable link (the
 visitor confirms it once with *Use this backend*; a link never switches the
 backend silently). Point it at
-a backend reachable over HTTPS whose `AIBOM_CORS_ORIGINS` allows your page.
+a backend reachable over HTTPS whose `AIBOM_CORS_ORIGINS` lists your page's
+origin (for example `https://<user>.github.io`). CORS is off by default; a
+page served by the backend itself needs none.
 
 The backend shallow-clones the URL into a throwaway temp dir, runs the same
 static pipeline as the CLI, and returns JSON — it **never executes the cloned
 code**. At most `AIBOM_MAX_CONCURRENT_SCANS` (default 4) clones run at once; a
-request over the cap gets `503` with `Retry-After`. Clone URLs are validated against a host allowlist (github.com,
+request over the cap gets `503` with `Retry-After`. Each client may run
+`AIBOM_MAX_SCANS_PER_CLIENT` (default 2) at once and start
+`AIBOM_SCANS_PER_MINUTE` (default 6) per minute, else `429`; behind a proxy
+set `AIBOM_TRUSTED_PROXY_HOPS` (1 on Cloud Run) so clients are told apart
+by address. Bodies over `AIBOM_MAX_BODY_BYTES` (64 KiB) get `413`, and git
+is stopped once the clone passes `AIBOM_MAX_CLONE_DISK_MB` (default twice
+`AIBOM_MAX_CLONE_MB`). Clone URLs are validated against a host allowlist (github.com,
 gitlab.com, bitbucket.org, codeberg.org) and passed to git as argv, not a shell
 string.
 
@@ -374,6 +382,8 @@ string.
 | `POST /api/scan/stream` `{repo_url, ref?, resolve?}` | The same scan as NDJSON: one `{"stage": ...}` line per step, then `{"result": ...}` or `{"error": ..., "status": ...}`; disconnecting stops the scan before its next step |
 | `POST /api/report` `{repo_url, resolve?}` | Self-contained HTML report |
 | `POST /api/sarif` `{repo_url, resolve?}` | SARIF 2.1.0, identical to `aibom scan --sarif` |
+| `GET /api/results/{result_id}/report` | HTML report of a recent scan (`result_id` from its payload), no second clone; 404 once expired (15 min) |
+| `GET /api/results/{result_id}/sarif` | SARIF of a recent scan, same rules |
 | `POST /api/demo/sarif` | SARIF for the built-in demo |
 | `POST /api/diff` `{repo_url, base_ref, head_ref}` | Behavioral drift between two revisions, plus whether the component inventory is identical |
 | `POST /api/diff/demo?language=python\|typescript` | Offline identical-components drift demo |

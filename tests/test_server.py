@@ -438,6 +438,7 @@ def test_closing_the_scan_stream_stops_the_work_at_the_next_stage() -> None:
     import threading
 
     from aibom.server.app import ScanCancelled, ScanRequest, _stream_scan
+    from aibom.server.results import ResultCache
 
     release, slot_released = threading.Event(), threading.Event()
     exited_with: list[type[BaseException] | None] = []
@@ -454,7 +455,8 @@ def test_closing_the_scan_stream_stops_the_work_at_the_next_stage() -> None:
 
     async def disconnect_after_first_line() -> None:
         stream = _stream_scan(ScanRequest(repo_url="https://github.com/a/b"), slow_clone,
-                              release=slot_released.set)
+                              release=slot_released.set,
+                              results=ResultCache(max_entries=1, ttl_seconds=60))
         assert await anext(stream) == '{"stage": "clone"}\n'
         await stream.aclose()  # what Starlette does when the client goes away
         release.set()
@@ -586,3 +588,29 @@ def test_bundled_demos_are_computed_once_per_process(monkeypatch: pytest.MonkeyP
     # Unknown values still fail fast and are never cached as keys.
     assert client.post("/api/diff/demo?scenario=nope").status_code == 400
     assert client.post("/api/agent-drift/demo?scenario=nope").status_code == 400
+
+
+def test_cors_is_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another website must not be able to use the server as its scanner."""
+    monkeypatch.delenv("AIBOM_CORS_ORIGINS", raising=False)
+    client = TestClient(create_app())
+    resp = client.post("/api/demo", headers={"Origin": "https://evil.example"})
+    assert resp.status_code == 200  # same-origin and server-to-server use still work
+    assert "access-control-allow-origin" not in resp.headers
+    preflight = client.options("/api/scan", headers={
+        "Origin": "https://evil.example", "Access-Control-Request-Method": "POST"})
+    assert "access-control-allow-origin" not in preflight.headers
+
+
+def test_cors_allows_only_the_listed_origins(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AIBOM_CORS_ORIGINS", "https://d01ki.github.io/, https://b.example")
+    client = TestClient(create_app())
+    ok = client.post("/api/demo", headers={"Origin": "https://d01ki.github.io"})
+    assert ok.headers["access-control-allow-origin"] == "https://d01ki.github.io"
+    other = client.post("/api/demo", headers={"Origin": "https://evil.example"})
+    assert "access-control-allow-origin" not in other.headers
+    preflight = client.options("/api/scan", headers={
+        "Origin": "https://b.example", "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "content-type"})
+    assert preflight.status_code == 200
+    assert preflight.headers["access-control-allow-origin"] == "https://b.example"

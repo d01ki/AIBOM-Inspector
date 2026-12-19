@@ -326,8 +326,14 @@ function provenanceHtml(meta) {
   if (meta.tool_version) parts.push(`aibom ${esc(meta.tool_version)}`);
   if (meta.created_at) {
     const when = new Date(meta.created_at);
-    parts.push("analyzed " + esc(isNaN(when) ? meta.created_at
-      : when.toISOString().replace("T", " ").slice(0, 16) + " UTC"));
+    const stamp = esc(isNaN(when) ? meta.created_at
+      : when.toISOString().replace("T", " ").slice(0, 16) + " UTC");
+    // The bundled sample is analyzed once per server process and reused, so
+    // its time is when that happened, not now. Say so rather than restamp it.
+    parts.push(String(meta.target || "").startsWith("built-in://")
+      ? `sample analyzed ${stamp} <span class="muted">(result reused; the bundled `
+        + `sample does not change)</span>`
+      : "analyzed " + stamp);
   }
   return parts.join(" · ");
 }
@@ -663,6 +669,23 @@ function renderInventory(d) {
 }
 
 // The exports re-run the same request as the result on screen (same ref).
+// An export of the result on screen. A scan returns a result_id the server
+// keeps for a while, so the report and SARIF come from that same result with
+// no second clone. If it has expired (404), or the backend predates result
+// ids, fall back to asking for a fresh analysis.
+async function exportFetch(kind) {
+  if (lastRequest.demo) {
+    return fetch(lastRequest.api + `/api/demo/${kind}`, exportRequest());
+  }
+  const id = lastResult && lastResult.result_id;
+  if (id) {
+    const resp = await fetch(`${lastRequest.api}/api/results/${encodeURIComponent(id)}/${kind}`);
+    if (resp.status !== 404) return resp;
+    setStatus("The kept result expired; analyzing the repository again for the export…", false);
+  }
+  return fetch(lastRequest.api + `/api/${kind}`, exportRequest());
+}
+
 function exportRequest() {
   return lastRequest.demo
     ? { method: "POST" }
@@ -677,10 +700,9 @@ async function download() {
   const original = button.innerHTML;
   button.disabled = true;
   button.textContent = "Building report…";
-  setStatus("Building the HTML report (the backend re-runs the analysis)…", false);
+  setStatus("Building the HTML report…", false);
   try {
-    const endpoint = lastRequest.demo ? "/api/demo/report" : "/api/report";
-    const resp = await fetch(lastRequest.api + endpoint, exportRequest());
+    const resp = await exportFetch("report");
     if (!resp.ok) throw new Error("HTTP " + resp.status);
     const blob = await resp.blob();
     const url = URL.createObjectURL(blob);
@@ -728,8 +750,7 @@ async function downloadSarif() {
   button.disabled = true;
   button.textContent = "Building SARIF…";
   try {
-    const endpoint = lastRequest.demo ? "/api/demo/sarif" : "/api/sarif";
-    const resp = await fetch(lastRequest.api + endpoint, exportRequest());
+    const resp = await exportFetch("sarif");
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(data.detail || ("HTTP " + resp.status));
     saveJson(data, "aibom-findings.sarif", "SARIF log");

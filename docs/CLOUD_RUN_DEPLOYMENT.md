@@ -98,8 +98,9 @@ If domain mapping is unavailable or unsuitable, evaluate **Firebase Hosting in f
 
 - Public access means anyone can trigger analysis. Cloud Run's maximum instance count is **not** a hard spending cap. Set a Google Cloud budget and alerts; alerts do not automatically stop billing.
 - The current scanner already restricts repository URLs to selected public forges, uses shallow clones and timeouts, and deletes temporary checkout directories. Review DNS redirect behavior and upstream enrichment requests before treating it as hardened against all SSRF/resource exhaustion.
-- `AIBOM_MAX_CLONE_MB=100` and `AIBOM_MAX_CLONE_FILES=15000` reduce checkout size. They are not network transfer caps.
-- `--concurrency 1` limits simultaneous requests **per instance**, not the number of total requests. A public endpoint can still be abused; consider rate limiting or authenticated access before a high-profile event.
+- `AIBOM_MAX_CLONE_MB=100` and `AIBOM_MAX_CLONE_FILES=15000` reduce checkout size, and git is killed while cloning once the clone directory passes `AIBOM_MAX_CLONE_DISK_MB` (default 200 here), so a huge repository cannot fill the instance's disk.
+- `AIBOM_TRUSTED_PROXY_HOPS=1` tells clients apart by the address Cloud Run appends to `X-Forwarded-For`; each client may start `AIBOM_SCANS_PER_MINUTE` (default 6) analyses a minute. Use `2` only if another proxy (Firebase Hosting, a load balancer) sits in front.
+- `--concurrency 1` limits simultaneous requests **per instance**, not the number of total requests. A public endpoint can still be abused; the per-client limit above slows one client down but does not stop many; consider authenticated access before a high-profile event.
 - Source scanning and enrichment can take longer than a browser or upstream proxy timeout. Test with realistic repositories.
 - Do not store secrets in repository files or CLI arguments. Use Secret Manager and a least-privilege service account for any future credentials.
 - To roll back, use Cloud Run **Revisions** to shift traffic to a previously verified revision.
