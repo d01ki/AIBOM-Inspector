@@ -3,6 +3,7 @@
    is reserved for identifiers, code and paths. */
 
 :root {
+  --page-width: 1600px; --page-gutter: clamp(16px, 2vw, 32px);
   --bg: #f5f7fa; --card: #ffffff; --surface: #f0f3f7; --fg: #142033; --muted: #5b6678;
   --border: #dde3eb; --accent: #2859d9; --accent-strong: #1d46b7; --accent-soft: #eaf0ff;
   --crit: #b3123b; --high: #c2410c; --med: #9a6b00; --low: #2f7d4f; --info: #5a6472;
@@ -41,7 +42,7 @@ h1, h2, h3, h4 { line-height: 1.25; letter-spacing: -.01em; }
 /* -- shell -------------------------------------------------------------- */
 .shell { min-height: 100vh; display: flex; flex-direction: column; }
 .appbar { background: var(--card); border-bottom: 1px solid var(--border); }
-.appbar-inner { max-width: 1180px; margin: 0 auto; padding: 10px 16px; display: flex;
+.appbar-inner { max-width: var(--page-width); margin: 0 auto; padding: 10px var(--page-gutter); display: flex;
   flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--fg);
   text-decoration: none; }
@@ -53,8 +54,8 @@ h1, h2, h3, h4 { line-height: 1.25; letter-spacing: -.01em; }
   font-weight: 600; text-decoration: none; }
 .app-nav a:hover { background: var(--surface); }
 .app-nav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent-strong); }
-.page { width: 100%; max-width: 1180px; margin: 0 auto; padding: 0 16px 48px; flex: 1; }
-.page-footer { max-width: 1180px; width: 100%; margin: 0 auto; padding: 18px 16px 28px;
+.page { width: 100%; max-width: var(--page-width); margin: 0 auto; padding: 0 var(--page-gutter) 48px; flex: 1; }
+.page-footer { max-width: var(--page-width); width: 100%; margin: 0 auto; padding: 18px var(--page-gutter) 28px;
   display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--muted); font-size: 14px; }
 
 .intro { padding: 30px 0 18px; max-width: 820px; }

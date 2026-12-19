@@ -129,8 +129,11 @@ def test_agent_paths_distinguish_not_detected_from_not_evaluated(page: str) -> N
     # The page renders the analyzer's verdicts and unknowns; it does not compute its own.
     assert "capability_paths" in page and "unknowns" in page
     assert '"/api/agent-drift/demo?scenario="' in page
-    # Browser auto-translation mixed languages into the demo UI.
-    assert '<html lang="en" translate="no">' in page
+
+
+def test_web_ui_allows_browser_translation(page: str) -> None:
+    assert '<html lang="en">' in page
+    assert 'content="notranslate"' not in page
 
 
 def test_dependencies_tab_renders_the_full_table_and_says_when_relations_are_unknown(
