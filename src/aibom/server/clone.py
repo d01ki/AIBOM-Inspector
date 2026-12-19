@@ -14,14 +14,23 @@ Hardening:
   never point the scanner outside the checkout), and a checkout larger than
   ``AIBOM_MAX_CLONE_MB`` (default 300) or ``AIBOM_MAX_CLONE_FILES`` (default
   60000) is rejected before any scanning.
+* **Bounded disk while cloning.** The checkout limits above can only be
+  checked once git has finished, by which time a hostile repository may
+  already have filled the disk. So the clone directory (``.git`` included) is
+  measured about once a second while git runs, and git is killed as soon as it
+  passes ``AIBOM_MAX_CLONE_DISK_MB`` (default: twice ``AIBOM_MAX_CLONE_MB``,
+  room for the packed history next to the checkout) or the file limit.
 """
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -35,6 +44,8 @@ _URL_RE = re.compile(
 )
 
 _DEFAULT_TIMEOUT = 120  # seconds
+# How often the clone directory is measured while git runs.
+_POLL_SECONDS = 1.0
 
 # A branch, tag, or commit SHA. Deliberately strict: the value reaches git as an
 # argv element, and a leading '-' or '..' must never be mistaken for a flag or a
@@ -98,7 +109,7 @@ def clone_repo(
             else [("clone", _clone_command(normalized, dest))]
         )
         for label, command in commands:
-            _run_git(label, command, timeout=timeout)
+            _run_git(label, command, timeout=timeout, watch=workdir)
         enforce_checkout_limits(dest)
         yield dest
     finally:
@@ -114,44 +125,67 @@ _SAFE_CONFIG = (
 
 
 def _limit(name: str, default: int) -> int:
-    import os
-
     try:
         return max(1, int(os.environ.get(name, default)))
     except ValueError:
         return default
 
 
-def enforce_checkout_limits(root: Path) -> None:
-    """Reject a checkout too large to scan safely (resource exhaustion)."""
-    import os
+def _too_large(max_files: int, max_mb: int) -> CloneError:
+    return CloneError(
+        f"repository is too large to scan here (limits: {max_files} files, {max_mb} MB)"
+    )
 
-    max_bytes = _limit("AIBOM_MAX_CLONE_MB", 300) * 1024 * 1024
-    max_files = _limit("AIBOM_MAX_CLONE_FILES", 60_000)
+
+def _exceeds(root: Path, *, max_bytes: int, max_files: int, include_git: bool) -> bool:
+    """True once ``root`` holds more than ``max_files`` files or ``max_bytes``.
+
+    Stops walking at the first excess, so measuring a hostile tree costs no
+    more than the limits themselves. ``.git`` files count towards the bytes
+    only when ``include_git`` is set, and never towards the file count.
+    """
     total = files = 0
-    stack = [root]
+    stack: list[tuple[Path, bool]] = [(root, False)]
     while stack:
-        current = stack.pop()
+        current, in_git = stack.pop()
         try:
             entries = list(os.scandir(current))
         except OSError:
             continue
         for entry in entries:
-            if entry.name == ".git":
+            git_entry = in_git or entry.name == ".git"
+            if git_entry and not include_git:
                 continue
             if entry.is_dir(follow_symlinks=False):
-                stack.append(Path(entry.path))
+                stack.append((Path(entry.path), git_entry))
                 continue
-            files += 1
+            if not git_entry:
+                files += 1
             try:
                 total += entry.stat(follow_symlinks=False).st_size
             except OSError:
                 continue
             if files > max_files or total > max_bytes:
-                raise CloneError(
-                    "repository is too large to scan here "
-                    f"(limits: {max_files} files, {max_bytes // (1024 * 1024)} MB)"
-                )
+                return True
+    return False
+
+
+def enforce_checkout_limits(root: Path) -> None:
+    """Reject a checkout too large to scan safely (resource exhaustion)."""
+    max_mb = _limit("AIBOM_MAX_CLONE_MB", 300)
+    max_files = _limit("AIBOM_MAX_CLONE_FILES", 60_000)
+    if _exceeds(root, max_bytes=max_mb * 1024 * 1024, max_files=max_files, include_git=False):
+        raise _too_large(max_files, max_mb)
+
+
+def _disk_exceeded(root: Path) -> CloneError | None:
+    """The error to raise if the clone directory, ``.git`` included, is too big."""
+    checkout_mb = _limit("AIBOM_MAX_CLONE_MB", 300)
+    max_mb = _limit("AIBOM_MAX_CLONE_DISK_MB", 2 * checkout_mb)
+    max_files = _limit("AIBOM_MAX_CLONE_FILES", 60_000)
+    if _exceeds(root, max_bytes=max_mb * 1024 * 1024, max_files=max_files, include_git=True):
+        return _too_large(max_files, max_mb)
+    return None
 
 
 def _clone_command(url: str, dest: Path) -> list[str]:
@@ -175,27 +209,45 @@ def _pinned_commands(url: str, dest: Path, ref: str) -> list[tuple[str, list[str
     ]
 
 
-def _run_git(label: str, command: list[str], *, timeout: int) -> None:
+def _run_git(
+    label: str, command: list[str], *, timeout: int, watch: Path | None = None
+) -> None:
+    """Run one git command; kill it on timeout or when ``watch`` grows too big."""
     try:
-        subprocess.run(
+        proc = subprocess.Popen(
             command,
-            check=True,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
             env=_git_env(),
         )
-    except subprocess.TimeoutExpired as exc:
-        raise CloneError(f"git {label} timed out after {timeout}s") from exc
-    except subprocess.CalledProcessError as exc:
-        raise CloneError(f"git {label} failed: {_last_line(exc.stderr)}") from exc
     except FileNotFoundError as exc:  # git not installed
         raise CloneError("git is not available on the server") from exc
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            _, stderr = proc.communicate(timeout=_POLL_SECONDS)
+            break
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= deadline:
+                _kill(proc)
+                raise CloneError(f"git {label} timed out after {timeout}s") from None
+            error = _disk_exceeded(watch) if watch is not None else None
+            if error is not None:
+                _kill(proc)
+                raise error from None
+    if proc.returncode != 0:
+        raise CloneError(f"git {label} failed: {_last_line(stderr)}")
+
+
+def _kill(proc: subprocess.Popen[str]) -> None:
+    proc.kill()
+    # Reap it and drain the pipes so no zombie or open descriptor is left behind.
+    with contextlib.suppress(subprocess.TimeoutExpired, OSError, ValueError):
+        proc.communicate(timeout=10)
 
 
 def _path() -> str:
-    import os
-
     return os.environ.get("PATH", "/usr/bin:/bin")
 
 
@@ -207,8 +259,6 @@ _OS_ENV = ("SYSTEMROOT", "WINDIR", "TEMP", "TMP")
 
 
 def _git_env() -> dict[str, str]:
-    import os
-
     env = {k: os.environ[k] for k in _OS_ENV if k in os.environ}
     env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true", "PATH": _path()})
     return env

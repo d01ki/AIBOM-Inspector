@@ -49,6 +49,20 @@ after a disconnect. Demo endpoints are not capped (no clone); their
 results are deterministic and computed once per process, so repeating a
 demo request cannot keep the server's CPU busy.
 
+Each client is also limited: at most `AIBOM_MAX_SCANS_PER_CLIENT` (default
+2) of those analyses at once and `AIBOM_SCANS_PER_MINUTE` (default 6) started
+in any 60 seconds; over either is 429 with `Retry-After` (`0` turns a limit
+off). The client is the socket peer, or, with `AIBOM_TRUSTED_PROXY_HOPS=N`,
+the address the last N proxies appended to `X-Forwarded-For` (1 for Cloud Run
+directly or through a domain mapping). Request bodies over
+`AIBOM_MAX_BODY_BYTES` (default 65536) are refused with 413 before parsing, and
+`repo_url` / refs are capped at 2048 / 256 characters (422).
+
+While git runs, the clone directory (`.git` included) is measured about once
+a second and git is killed past `AIBOM_MAX_CLONE_DISK_MB` (default twice
+`AIBOM_MAX_CLONE_MB`) or `AIBOM_MAX_CLONE_FILES`, so a huge repository cannot
+fill the disk before the post-checkout size check runs.
+
 Every response carries `X-Content-Type-Options: nosniff`,
 `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`,
 `Strict-Transport-Security`, `Cross-Origin-Opener-Policy: same-origin` and a
@@ -77,6 +91,11 @@ stack).
 
 ## Known gaps / what usually breaks
 
+Client limits count only analyses that got a server slot (a 503 is
+refunded). Raising `AIBOM_TRUSTED_PROXY_HOPS` above the real number of
+proxies lets a client choose its own key with a forged `X-Forwarded-For`;
+`tests/test_limits.py` pins which entry is believed.
+
 Changing a response key breaks the UI silently. Run the Web UI checks with any
 API change. A new scan stage must be added to `STAGES` in `web/app.js`; `tests/test_web_ui.py`
 compares the two lists.
@@ -93,7 +112,8 @@ that clones must take a scan slot (`slots.held()`); the cap test in
   ],
   "tests": [
     "tests/test_server.py",
-    "tests/test_clone.py"
+    "tests/test_clone.py",
+    "tests/test_limits.py"
   ],
   "smoke": [],
   "ui": ["vulnerable-ai-app"],

@@ -40,7 +40,8 @@ from aibom.impact import build_impact_paths, build_unresolved_impacts
 from aibom.policy import production_ai_component_count, production_view
 from aibom.report.html import coverage_notes, render_html
 from aibom.risk.scoring import headline
-from aibom.server.clone import CloneError, clone_repo, normalize_repo_url
+from aibom.server.clone import CloneError, clone_repo, normalize_ref, normalize_repo_url
+from aibom.server.limits import BodyLimit, ClientLimits, client_key
 from aibom.service import ScanResult, run_scan
 from aibom.vuln.osv import group_by_package
 
@@ -123,10 +124,14 @@ class ScanSlots:
     limit (disk, CPU and git processes). A request over the cap is refused at
     once with 503 + ``Retry-After`` rather than queued.
     ``AIBOM_MAX_CONCURRENT_SCANS`` sets the cap (default 4).
+
+    Each client is also held to :class:`~aibom.server.limits.ClientLimits`
+    (429), checked first, so one client cannot take every slot.
     """
 
-    def __init__(self, limit: int) -> None:
+    def __init__(self, limit: int, clients: ClientLimits | None = None) -> None:
         self._slots = threading.BoundedSemaphore(limit)
+        self._clients = clients or ClientLimits(per_minute=0, concurrent=0)
 
     @classmethod
     def from_env(cls) -> ScanSlots:
@@ -134,26 +139,30 @@ class ScanSlots:
             limit = int(os.environ.get("AIBOM_MAX_CONCURRENT_SCANS", "4"))
         except ValueError:
             limit = 4
-        return cls(max(1, limit))
+        return cls(max(1, limit), ClientLimits.from_env())
 
-    def acquire(self) -> None:
+    def acquire(self, client: str) -> None:
+        self._clients.acquire(client)
         if not self._slots.acquire(blocking=False):
+            # Refused for the server's sake, not the client's: it does not count.
+            self._clients.release(client, refund=True)
             raise HTTPException(
                 status_code=503,
                 detail="the server is busy with other analyses; try again shortly",
                 headers={"Retry-After": "30"},
             )
 
-    def release(self) -> None:
+    def release(self, client: str) -> None:
         self._slots.release()
+        self._clients.release(client)
 
     @contextmanager
-    def held(self) -> Iterator[None]:
-        self.acquire()
+    def held(self, client: str) -> Iterator[None]:
+        self.acquire(client)
         try:
             yield
         finally:
-            self.release()
+            self.release(client)
 
 
 class ScanRequest(BaseModel):
@@ -164,9 +173,13 @@ class ScanRequest(BaseModel):
     defaults to on; pass ``resolve: false`` for a purely static scan.
     """
 
-    repo_url: str = Field(description="Public repo URL, e.g. https://github.com/owner/repo")
+    repo_url: str = Field(
+        max_length=2048, description="Public repo URL, e.g. https://github.com/owner/repo"
+    )
     ref: str | None = Field(
-        default=None, description="Branch, tag, or commit SHA; the default branch if omitted."
+        default=None,
+        max_length=256,
+        description="Branch, tag, or commit SHA; the default branch if omitted.",
     )
     resolve: bool = Field(
         default=True, description="Enrich HF models/datasets (license, model card, formats)."
@@ -185,9 +198,11 @@ class DiffRequest(BaseModel):
     inventory is byte-for-byte identical.
     """
 
-    repo_url: str = Field(description="Public repo URL, e.g. https://github.com/owner/repo")
-    base_ref: str = Field(description="Baseline branch, tag, or commit SHA.")
-    head_ref: str = Field(description="Candidate branch, tag, or commit SHA.")
+    repo_url: str = Field(
+        max_length=2048, description="Public repo URL, e.g. https://github.com/owner/repo"
+    )
+    base_ref: str = Field(max_length=256, description="Baseline branch, tag, or commit SHA.")
+    head_ref: str = Field(max_length=256, description="Candidate branch, tag, or commit SHA.")
     min_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
@@ -227,6 +242,7 @@ def create_app() -> FastAPI:
         summary="Discover, inventory, and risk-analyze AI supply chains from a repo URL.",
         lifespan=_lifespan,
     )
+    app.add_middleware(BodyLimit)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=_cors_origins(),
@@ -242,25 +258,30 @@ def create_app() -> FastAPI:
 
     @app.post("/api/scan")
     def scan(
-        req: ScanRequest, cloner: Annotated[Cloner, Depends(get_cloner)]
+        req: ScanRequest,
+        cloner: Annotated[Cloner, Depends(get_cloner)],
+        client: Annotated[str, Depends(client_key)],
     ) -> dict[str, Any]:
-        with slots.held():
+        _validated(req.repo_url, req.ref)  # a typo is a 400 and costs no budget
+        with slots.held(client):
             result, agents = _scan_with_agents(req, cloner)
         return _to_payload(req.repo_url, result, agents)
 
     @app.post("/api/scan/stream")
     async def scan_stream(
-        req: ScanRequest, cloner: Annotated[Cloner, Depends(get_cloner)]
+        req: ScanRequest,
+        cloner: Annotated[Cloner, Depends(get_cloner)],
+        client: Annotated[str, Depends(client_key)],
     ) -> StreamingResponse:
         """``/api/scan`` as NDJSON: one ``{"stage": id}`` line per step, then
         ``{"result": payload}`` or ``{"error": detail, "status": code}``.
 
         Disconnecting cancels the work at the next stage boundary.
         """
-        _validated_url(req.repo_url)  # a bad URL is a plain 400, before streaming
-        slots.acquire()  # a busy server is a plain 503, before streaming
+        _validated(req.repo_url, req.ref)  # a bad URL is a plain 400, before streaming
+        slots.acquire(client)  # busy or over a limit: a plain 503/429, before streaming
         return StreamingResponse(
-            _stream_scan(req, cloner, release=slots.release),
+            _stream_scan(req, cloner, release=lambda: slots.release(client)),
             media_type="application/x-ndjson",
         )
 
@@ -322,9 +343,12 @@ def create_app() -> FastAPI:
 
     @app.post("/api/report", response_class=HTMLResponse)
     def report(
-        req: ScanRequest, cloner: Annotated[Cloner, Depends(get_cloner)]
+        req: ScanRequest,
+        cloner: Annotated[Cloner, Depends(get_cloner)],
+        client: Annotated[str, Depends(client_key)],
     ) -> HTMLResponse:
-        with slots.held():
+        _validated(req.repo_url, req.ref)  # a typo is a 400 and costs no budget
+        with slots.held(client):
             result = _scan(req, cloner)
         html = render_html(result.inventory, result.findings, result.score)
         return HTMLResponse(content=html)
@@ -338,11 +362,13 @@ def create_app() -> FastAPI:
 
     @app.post("/api/diff")
     def diff(
-        req: DiffRequest, cloner: Annotated[Cloner, Depends(get_cloner)]
+        req: DiffRequest,
+        cloner: Annotated[Cloner, Depends(get_cloner)],
+        client: Annotated[str, Depends(client_key)],
     ) -> dict[str, Any]:
-        display = _validated_url(req.repo_url)
+        display = _validated(req.repo_url, req.base_ref, req.head_ref)
         try:
-            with slots.held(), cloner(req.repo_url, ref=req.base_ref) as base_path:
+            with slots.held(client), cloner(req.repo_url, ref=req.base_ref) as base_path:
                 baseline = run_scan(
                     base_path,
                     min_confidence=req.min_confidence,
@@ -350,7 +376,7 @@ def create_app() -> FastAPI:
                     ref=req.base_ref,
                 )
                 base_agents = _agent_report(base_path, baseline, f"{display}@{req.base_ref}")
-            with slots.held(), cloner(req.repo_url, ref=req.head_ref) as head_path:
+            with slots.held(client), cloner(req.repo_url, ref=req.head_ref) as head_path:
                 candidate = run_scan(
                     head_path,
                     min_confidence=req.min_confidence,
@@ -403,9 +429,12 @@ def create_app() -> FastAPI:
 
     @app.post("/api/sarif")
     def sarif(
-        req: ScanRequest, cloner: Annotated[Cloner, Depends(get_cloner)]
+        req: ScanRequest,
+        cloner: Annotated[Cloner, Depends(get_cloner)],
+        client: Annotated[str, Depends(client_key)],
     ) -> dict[str, Any]:
-        with slots.held():
+        _validated(req.repo_url, req.ref)  # a typo is a 400 and costs no budget
+        with slots.held(client):
             return to_sarif(_scan(req, cloner).findings)
 
     @app.post("/api/demo/sarif")
@@ -416,8 +445,16 @@ def create_app() -> FastAPI:
     return app
 
 
-def _validated_url(url: str) -> str:
+def _validated(url: str, *refs: str | None) -> str:
+    """The normalized URL, after checking the URL and any non-blank refs.
+
+    Runs before a scan slot is taken, so a typo is a 400 that costs the client
+    none of its per-minute budget.
+    """
     try:
+        for ref in refs:
+            if ref and ref.strip():
+                normalize_ref(ref)
         return normalize_repo_url(url)
     except CloneError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

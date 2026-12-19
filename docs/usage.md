@@ -362,7 +362,13 @@ a backend reachable over HTTPS whose `AIBOM_CORS_ORIGINS` allows your page.
 The backend shallow-clones the URL into a throwaway temp dir, runs the same
 static pipeline as the CLI, and returns JSON — it **never executes the cloned
 code**. At most `AIBOM_MAX_CONCURRENT_SCANS` (default 4) clones run at once; a
-request over the cap gets `503` with `Retry-After`. Clone URLs are validated against a host allowlist (github.com,
+request over the cap gets `503` with `Retry-After`. Each client may run
+`AIBOM_MAX_SCANS_PER_CLIENT` (default 2) at once and start
+`AIBOM_SCANS_PER_MINUTE` (default 6) per minute, else `429`; behind a proxy
+set `AIBOM_TRUSTED_PROXY_HOPS` (1 on Cloud Run) so clients are told apart
+by address. Bodies over `AIBOM_MAX_BODY_BYTES` (64 KiB) get `413`, and git
+is stopped once the clone passes `AIBOM_MAX_CLONE_DISK_MB` (default twice
+`AIBOM_MAX_CLONE_MB`). Clone URLs are validated against a host allowlist (github.com,
 gitlab.com, bitbucket.org, codeberg.org) and passed to git as argv, not a shell
 string.
 

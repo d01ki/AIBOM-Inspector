@@ -54,7 +54,7 @@ gcloud run deploy "$GCP_SERVICE" \
   --timeout 300 \
   --port 8080 \
   --execution-environment gen2 \
-  --set-env-vars "^@^AIBOM_CORS_ORIGINS=https://aibom-inspector.com,https://www.aibom-inspector.com@AIBOM_MAX_CLONE_MB=100@AIBOM_MAX_CLONE_FILES=15000"
+  --set-env-vars "^@^AIBOM_CORS_ORIGINS=https://aibom-inspector.com,https://www.aibom-inspector.com@AIBOM_MAX_CLONE_MB=100@AIBOM_MAX_CLONE_FILES=15000@AIBOM_TRUSTED_PROXY_HOPS=1"
 # `^@^` makes `@` the separator (gcloud topic escaping): the CORS value itself
 # contains a comma, which the default separator would split into a bad entry.
 
