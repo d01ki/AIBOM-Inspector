@@ -11,7 +11,8 @@ services:
     autoDeploy: true
     envVars:
       # Render injects PORT automatically; the container honors it.
-      # Lock this down to your GitHub Pages origin once the frontend is live,
-      # e.g. https://<user>.github.io  (comma-separated for several).
+      # The UI this service serves needs no CORS. List the origin of a frontend
+      # hosted elsewhere (the repository's GitHub Pages site below; comma-
+      # separate several). "*" would let any website use this backend.
       - key: AIBOM_CORS_ORIGINS
-        value: "*"
+        value: "https://d01ki.github.io"

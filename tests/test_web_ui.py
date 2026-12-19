@@ -206,3 +206,10 @@ def test_the_page_leads_with_attack_paths_and_security_drift(page: str) -> None:
     # counts the "unknown" placeholder as one.
     assert "function trustBoundaries(graph)" in page
     assert 'b !== "unknown"' in page
+
+
+def test_the_reused_sample_result_is_labelled_with_its_real_time() -> None:
+    """Demo payloads are cached per process: show when, and that it is reused."""
+    script = (WEB / "app.js").read_text(encoding="utf-8")
+    assert "sample analyzed ${stamp}" in script
+    assert "result reused; the bundled" in script

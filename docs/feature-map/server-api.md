@@ -10,7 +10,11 @@ the CLI, and returns JSON or HTML. It also serves the web UI from `/`.
 
 `GET /api/health`; `POST /api/scan`, `/api/scan/stream`, `/api/demo`, `/api/agent-drift/demo`,
 `/api/report`, `/api/demo/report`, `/api/diff`, `/api/diff/demo`,
-`/api/sarif`, `/api/demo/sarif`.
+`/api/sarif`, `/api/demo/sarif`; `GET /api/results/{result_id}/report` and
+`/sarif`, which export a scan's kept result (the `result_id` in every scan
+payload; kept in memory for `AIBOM_RESULT_TTL_SECONDS`, default 900, at most
+`AIBOM_RESULT_CACHE_SIZE`, default 16) without cloning again. An unknown or
+expired id is a 404 and the UI falls back to `POST /api/report|sarif`.
 
 ## Source
 
@@ -38,8 +42,9 @@ a clone failure after streaming started is an `{"error", "status"}` line.
 
 ## Boundaries
 
-`min_confidence` is limited to 0–1. CORS origins come from
-`AIBOM_CORS_ORIGINS` (default `*`).
+`min_confidence` is limited to 0–1. CORS is off unless `AIBOM_CORS_ORIGINS`
+lists origins (comma-separated): the bundled UI is same-origin, and `*` must
+be set on purpose because it lets any website use the server as its scanner.
 
 At most `AIBOM_MAX_CONCURRENT_SCANS` (default 4) clone-and-scan requests run
 at once, shared by `/api/scan`, `/api/scan/stream`, `/api/report`,
@@ -113,7 +118,8 @@ that clones must take a scan slot (`slots.held()`); the cap test in
   "tests": [
     "tests/test_server.py",
     "tests/test_clone.py",
-    "tests/test_limits.py"
+    "tests/test_limits.py",
+    "tests/test_results.py"
   ],
   "smoke": [],
   "ui": ["vulnerable-ai-app"],

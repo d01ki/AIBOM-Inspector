@@ -41,6 +41,9 @@ dev = [
     "fastapi>=0.110",
     "uvicorn>=0.29",
     "httpx>=0.27",
+    # Starlette >= 1.x prefers httpx2 for TestClient and warns on plain httpx;
+    # httpx stays for older Starlette versions that still need it.
+    "httpx2>=2.18",
     "cyclonedx-python-lib[validation]>=8",
 ]
 

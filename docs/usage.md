@@ -357,7 +357,9 @@ and asks for its address — the **Analysis backend** field, remembered in the
 browser, or `?api=https://backend.example.com` for a shareable link (the
 visitor confirms it once with *Use this backend*; a link never switches the
 backend silently). Point it at
-a backend reachable over HTTPS whose `AIBOM_CORS_ORIGINS` allows your page.
+a backend reachable over HTTPS whose `AIBOM_CORS_ORIGINS` lists your page's
+origin (for example `https://<user>.github.io`). CORS is off by default; a
+page served by the backend itself needs none.
 
 The backend shallow-clones the URL into a throwaway temp dir, runs the same
 static pipeline as the CLI, and returns JSON — it **never executes the cloned
@@ -380,6 +382,8 @@ string.
 | `POST /api/scan/stream` `{repo_url, ref?, resolve?}` | The same scan as NDJSON: one `{"stage": ...}` line per step, then `{"result": ...}` or `{"error": ..., "status": ...}`; disconnecting stops the scan before its next step |
 | `POST /api/report` `{repo_url, resolve?}` | Self-contained HTML report |
 | `POST /api/sarif` `{repo_url, resolve?}` | SARIF 2.1.0, identical to `aibom scan --sarif` |
+| `GET /api/results/{result_id}/report` | HTML report of a recent scan (`result_id` from its payload), no second clone; 404 once expired (15 min) |
+| `GET /api/results/{result_id}/sarif` | SARIF of a recent scan, same rules |
 | `POST /api/demo/sarif` | SARIF for the built-in demo |
 | `POST /api/diff` `{repo_url, base_ref, head_ref}` | Behavioral drift between two revisions, plus whether the component inventory is identical |
 | `POST /api/diff/demo?language=python\|typescript` | Offline identical-components drift demo |

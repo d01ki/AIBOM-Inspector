@@ -42,6 +42,7 @@ from aibom.report.html import coverage_notes, render_html
 from aibom.risk.scoring import headline
 from aibom.server.clone import CloneError, clone_repo, normalize_ref, normalize_repo_url
 from aibom.server.limits import BodyLimit, ClientLimits, client_key
+from aibom.server.results import ResultCache
 from aibom.service import ScanResult, run_scan
 from aibom.vuln.osv import group_by_package
 
@@ -212,8 +213,15 @@ def get_cloner() -> Cloner:
 
 
 def _cors_origins() -> list[str]:
-    raw = os.environ.get("AIBOM_CORS_ORIGINS", "*").strip()
-    return [o.strip() for o in raw.split(",") if o.strip()] or ["*"]
+    """Origins allowed to call the API from another site; none by default.
+
+    The UI is served by this app, so it never needs CORS. A page hosted
+    elsewhere (GitHub Pages, another domain) is allowed only when its origin
+    is listed in ``AIBOM_CORS_ORIGINS`` (comma-separated). ``*`` must be set
+    explicitly: it lets any website use this server as its scanner.
+    """
+    raw = os.environ.get("AIBOM_CORS_ORIGINS", "").strip()
+    return [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
 
 
 @asynccontextmanager
@@ -243,14 +251,18 @@ def create_app() -> FastAPI:
         lifespan=_lifespan,
     )
     app.add_middleware(BodyLimit)
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=_cors_origins(),
-        allow_methods=["GET", "POST"],
-        allow_headers=["*"],
-    )
+    origins = _cors_origins()
+    if origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_methods=["GET", "POST"],
+            # The UI sends JSON bodies and nothing else needs a preflight.
+            allow_headers=["Content-Type"],
+        )
     app.add_middleware(SecurityHeaders)
     slots = ScanSlots.from_env()
+    results = ResultCache.from_env()
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -265,7 +277,7 @@ def create_app() -> FastAPI:
         _validated(req.repo_url, req.ref)  # a typo is a 400 and costs no budget
         with slots.held(client):
             result, agents = _scan_with_agents(req, cloner)
-        return _to_payload(req.repo_url, result, agents)
+        return _to_payload(req.repo_url, result, agents) | {"result_id": results.put(result)}
 
     @app.post("/api/scan/stream")
     async def scan_stream(
@@ -281,7 +293,7 @@ def create_app() -> FastAPI:
         _validated(req.repo_url, req.ref)  # a bad URL is a plain 400, before streaming
         slots.acquire(client)  # busy or over a limit: a plain 503/429, before streaming
         return StreamingResponse(
-            _stream_scan(req, cloner, release=lambda: slots.release(client)),
+            _stream_scan(req, cloner, release=lambda: slots.release(client), results=results),
             media_type="application/x-ndjson",
         )
 
@@ -437,6 +449,26 @@ def create_app() -> FastAPI:
         with slots.held(client):
             return to_sarif(_scan(req, cloner).findings)
 
+    def kept(result_id: str) -> ScanResult:
+        result = results.get(result_id)
+        if result is None:
+            raise HTTPException(
+                status_code=404,
+                detail="this result is no longer kept on the server; analyze again",
+            )
+        return result
+
+    @app.get("/api/results/{result_id}/report", response_class=HTMLResponse)
+    def kept_report(result_id: str) -> HTMLResponse:
+        """The HTML report of a recent scan, without cloning or scanning again."""
+        result = kept(result_id)
+        return HTMLResponse(render_html(result.inventory, result.findings, result.score))
+
+    @app.get("/api/results/{result_id}/sarif")
+    def kept_sarif(result_id: str) -> dict[str, Any]:
+        """The SARIF log of a recent scan, without cloning or scanning again."""
+        return to_sarif(kept(result_id).findings)
+
     @app.post("/api/demo/sarif")
     def demo_sarif() -> dict[str, Any]:
         return to_sarif(demo_result().findings)
@@ -543,7 +575,11 @@ def _revision_summary(result: ScanResult) -> dict[str, Any]:
 
 
 def _stream_scan(
-    req: ScanRequest, cloner: Cloner, *, release: Callable[[], None]
+    req: ScanRequest,
+    cloner: Cloner,
+    *,
+    release: Callable[[], None],
+    results: ResultCache,
 ) -> AsyncGenerator[str, None]:
     """Start the scan now and return the NDJSON lines it produces.
 
@@ -568,7 +604,8 @@ def _stream_scan(
         try:
             result, agents = _scan_with_agents(req, cloner, progress=report)
             report("report")
-            put({"result": _to_payload(req.repo_url, result, agents)})
+            payload = _to_payload(req.repo_url, result, agents)
+            put({"result": payload | {"result_id": results.put(result)}})
         except ScanCancelled:
             pass
         except HTTPException as exc:
