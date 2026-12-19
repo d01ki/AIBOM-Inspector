@@ -61,6 +61,40 @@ h1, h2, h3, h4 { line-height: 1.25; letter-spacing: -.01em; }
 .intro { padding: 30px 0 18px; max-width: 820px; }
 .intro h1 { margin: 0 0 10px; font-size: clamp(26px, 4vw, 36px); }
 .intro p { margin: 0; color: var(--muted); font-size: 17px; }
+.intro .overline { margin: 0 0 6px; color: var(--accent-strong); letter-spacing: .06em; }
+.nav-badge { display: inline-block; margin-left: 4px; padding: 0 6px; border-radius: 999px;
+  background: var(--accent); color: var(--card); font-size: 11px; font-weight: 700;
+  line-height: 18px; vertical-align: 1px; text-transform: uppercase; letter-spacing: .04em; }
+
+/* The four capabilities, in the order a reader meets them in a result. */
+.capabilities { list-style: none; margin: 0 0 18px; padding: 0; display: grid; gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.capabilities li { position: relative; display: flex; flex-direction: column; gap: 2px;
+  padding: 12px 14px 12px 52px; background: var(--card); border: 1px solid var(--border);
+  border-radius: 10px; }
+.capabilities li > span:last-child { color: var(--muted); font-size: 14px; }
+.cap-step { position: absolute; left: 14px; top: 12px; width: 26px; height: 26px;
+  border-radius: 50%; display: grid; place-items: center; background: var(--surface);
+  color: var(--fg); font-weight: 700; font-size: 14px; }
+.capabilities .cap-key { border-color: var(--accent); background: var(--accent-soft); }
+.cap-key .cap-step { background: var(--accent); color: var(--card); }
+/* On a phone the steps shrink to their titles so the scan form stays near the top. */
+@media (max-width: 640px) {
+  .capabilities { grid-template-columns: 1fr 1fr; gap: 6px; }
+  .capabilities li { padding: 8px 8px 8px 40px; font-size: 14px; }
+  .capabilities li > span:last-child { display: none; }
+  .cap-step { left: 8px; top: 8px; width: 24px; height: 24px; }
+}
+
+.drift-questions { list-style: none; margin: 16px 0 0; padding: 0; display: flex;
+  flex-wrap: wrap; gap: 8px; }
+.drift-questions li { display: flex; flex-direction: column; padding: 8px 12px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--card);
+  min-width: 200px; flex: 1 1 200px; }
+.drift-questions li span { color: var(--muted); font-size: 14px; }
+.backend-note { margin: 10px 0 0; padding: 6px 10px; border-left: 4px solid var(--med);
+  background: var(--warn-soft); border-radius: 6px; font-size: 14px; overflow-wrap: anywhere; }
+.drift-questions li.is-key { border-color: var(--accent); background: var(--accent-soft); }
 
 .panel { background: var(--card); border: 1px solid var(--border); border-radius: 12px;
   box-shadow: var(--shadow); padding: 20px; margin-bottom: 20px; }

@@ -542,3 +542,47 @@ def test_the_sample_demo_maps_its_dependencies_from_a_lockfile(client: TestClien
     for p in packages:
         for target in p["depends_on"]:
             assert p["edge_evidence"][target].startswith("uv.lock:")
+
+
+def test_responses_carry_transport_and_isolation_headers(client: TestClient) -> None:
+    for resp in (client.get("/api/health"), client.get("/")):
+        assert resp.headers["strict-transport-security"].startswith("max-age=")
+        assert resp.headers["cross-origin-opener-policy"] == "same-origin"
+        assert "camera=()" in resp.headers["permissions-policy"]
+
+
+def test_the_static_ui_is_revalidated_but_api_responses_are_not_marked(
+    client: TestClient,
+) -> None:
+    """A deploy must never pair a new index.html with a cached, older app.js."""
+    for path in ("/", "/app.js", "/app.css"):
+        assert client.get(path).headers["cache-control"] == "no-cache", path
+    assert "cache-control" not in client.get("/api/health").headers
+
+
+def test_bundled_demos_are_computed_once_per_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Demo endpoints take no scan slot, so repeating one must not re-run a scan."""
+    import aibom.server.app as server_app
+
+    calls: list[str] = []
+    real = server_app.run_scan
+
+    def counting(*args: object, **kwargs: object) -> object:
+        calls.append(str(kwargs.get("display_target")))
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(server_app, "run_scan", counting)
+    client = TestClient(create_app())
+    first = client.post("/api/demo").json()
+    for route in ("/api/demo", "/api/demo/report", "/api/demo/sarif"):
+        assert client.post(route).status_code == 200
+    assert client.post("/api/demo").json() == first
+    assert calls == ["built-in://impact-demo"]
+
+    calls.clear()
+    for _ in range(3):
+        assert client.post("/api/diff/demo?scenario=cross-file").status_code == 200
+    assert len(calls) == 2  # baseline + candidate, once
+    # Unknown values still fail fast and are never cached as keys.
+    assert client.post("/api/diff/demo?scenario=nope").status_code == 400
+    assert client.post("/api/agent-drift/demo?scenario=nope").status_code == 400

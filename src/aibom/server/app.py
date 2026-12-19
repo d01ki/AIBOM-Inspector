@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -69,15 +70,25 @@ _SECURITY_HEADERS = [
     (b"x-content-type-options", b"nosniff"),
     (b"x-frame-options", b"DENY"),
     (b"referrer-policy", b"no-referrer"),
+    # Browsers ignore HSTS on plain-http responses, so local http use is unaffected;
+    # behind a TLS front end (Cloud Run) it pins the site to https.
+    (b"strict-transport-security", b"max-age=31536000"),
+    (b"cross-origin-opener-policy", b"same-origin"),
+    (b"permissions-policy", b"camera=(), microphone=(), geolocation=(), payment=()"),
 ]
+# The page, its script and its stylesheet are revalidated on every load (the
+# ETag makes that cheap), so a deploy never pairs a new index.html with a
+# cached, older app.js.
+_REVALIDATE = (b"cache-control", b"no-cache")
 
 
 class SecurityHeaders:
     """Plain ASGI middleware (streaming and disconnects pass straight through).
 
-    Adds nosniff, no framing and no referrer to every response, and a strict
-    Content-Security-Policy to HTML, so an escaping bug in the page cannot run
-    an injected inline script.
+    Adds nosniff, no framing, no referrer, HSTS, COOP and a permissions policy
+    to every response, a strict Content-Security-Policy to HTML, so an escaping
+    bug in the page cannot run an injected inline script, and ``no-cache`` to
+    the static UI so a deploy is picked up on the next load.
     """
 
     def __init__(self, app: Any) -> None:
@@ -96,6 +107,9 @@ class SecurityHeaders:
                 html = dict(headers).get(b"content-type", b"").startswith(b"text/html")
                 if html and b"content-security-policy" not in present:
                     headers.append((b"content-security-policy", _CSP.encode()))
+                static = not str(scope.get("path", "")).startswith("/api/")
+                if static and _REVALIDATE[0] not in present:
+                    headers.append(_REVALIDATE)
                 message = {**message, "headers": headers}
             await send(message)
 
@@ -250,21 +264,38 @@ def create_app() -> FastAPI:
             media_type="application/x-ndjson",
         )
 
-    @app.post("/api/demo")
-    def demo_scan() -> dict[str, Any]:
-        result = _run_demo()
+    # The bundled demos are deterministic, need no clone and are reachable
+    # without a scan slot, so each is computed once per process. Without this,
+    # a public instance could be kept busy by repeating a demo request: every
+    # call re-ran a full scan on the server's CPU. Keys are validated values
+    # only, so the caches stay bounded.
+    @functools.lru_cache(maxsize=1)
+    def demo_result() -> ScanResult:
+        return _run_demo()
+
+    @functools.lru_cache(maxsize=1)
+    def demo_payload() -> dict[str, Any]:
+        result = demo_result()
         path = impact_demo_path()
         agents = _agent_payload(path, result, "built-in://impact-demo") if path else None
         return _to_payload("built-in://impact-demo", result, agents)
 
+    @app.post("/api/demo")
+    def demo_scan() -> dict[str, Any]:
+        return demo_payload()
+
     @app.post("/api/agent-drift/demo")
     def agent_drift_demo(scenario: str = "agent-privilege-drift") -> dict[str, Any]:
         """Offline Baseline -> Candidate -> Fixed privilege drift, as ``aibom demo --scenario``."""
-        meta = SCENARIOS.get(scenario)
-        if meta is None:
+        if scenario not in SCENARIOS:
             raise HTTPException(
                 status_code=400, detail=f"scenario must be one of: {', '.join(SCENARIOS)}"
             )
+        return agent_drift_payload(scenario)
+
+    @functools.lru_cache(maxsize=len(SCENARIOS))
+    def agent_drift_payload(scenario: str) -> dict[str, Any]:
+        meta = SCENARIOS[scenario]
         root = scenario_root(scenario)
         if root is None:
             raise HTTPException(
@@ -300,7 +331,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/demo/report", response_class=HTMLResponse)
     def demo_report() -> HTMLResponse:
-        result = _run_demo()
+        result = demo_result()
         return HTMLResponse(
             content=render_html(result.inventory, result.findings, result.score)
         )
@@ -347,12 +378,16 @@ def create_app() -> FastAPI:
         """
         if language != "typescript":
             language = "python"  # unknown languages fall back, as before
+        if scenario not in {"same-file", "cross-file"}:
+            raise HTTPException(status_code=400, detail="scenario must be cross-file or same-file")
+        return drift_demo_payload(language, scenario, revision == "fixed")
+
+    @functools.lru_cache(maxsize=8)
+    def drift_demo_payload(language: str, scenario: str, fixed_revision: bool) -> dict[str, Any]:
         if scenario == "same-file":
             pair = ts_drift_demo_paths() if language == "typescript" else drift_demo_paths()
-        elif scenario == "cross-file":
-            pair = crossfile_drift_demo_paths(language)
         else:
-            raise HTTPException(status_code=400, detail="scenario must be cross-file or same-file")
+            pair = crossfile_drift_demo_paths(language)
         if pair is None:
             raise HTTPException(
                 status_code=503, detail=f"the built-in {language} drift demo is unavailable"
@@ -360,7 +395,7 @@ def create_app() -> FastAPI:
         baseline_path, candidate_path = pair
         prefix = f"built-in://{scenario}/{language}"
         candidate = run_scan(candidate_path, display_target=f"{prefix}/candidate")
-        if revision == "fixed":
+        if fixed_revision:
             fixed = run_scan(baseline_path, display_target=f"{prefix}/fixed")
             return _to_drift_payload(candidate, fixed)
         baseline = run_scan(baseline_path, display_target=f"{prefix}/baseline")
@@ -375,7 +410,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/demo/sarif")
     def demo_sarif() -> dict[str, Any]:
-        return to_sarif(_run_demo().findings)
+        return to_sarif(demo_result().findings)
 
     _mount_frontend(app)
     return app

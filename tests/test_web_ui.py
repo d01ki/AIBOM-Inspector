@@ -165,3 +165,44 @@ def test_the_scan_reads_the_stage_stream_with_a_fallback() -> None:
     script = (WEB / "app.js").read_text(encoding="utf-8")
     assert "/api/scan/stream" in script and "NO_STREAM" in script
     assert 'id="progressSteps"' in (WEB / "index.html").read_text(encoding="utf-8")
+
+
+def test_a_shared_link_cannot_silently_switch_the_analysis_backend() -> None:
+    """``?api=`` is offered to the visitor, never applied on load.
+
+    Applying it silently let anyone send a link that routes the visitor's
+    repository URL to their own server and shows that server's "results".
+    """
+    script = (WEB / "app.js").read_text(encoding="utf-8")
+    assert re.search(r'get\("api"\)\s*\|\|\s*storedApiBase', script) is None
+    assert "let apiOverride = storedApiBase();" in script
+    assert "function offerLinkedApi()" in script
+    # Nothing (scan, demo) starts automatically while the offer is pending.
+    assert "if (!offerLinkedApi()) checkBackend()" in script
+    # Where analyses go is visible outside the Advanced disclosure.
+    assert 'id="backendNote"' in (WEB / "index.html").read_text(encoding="utf-8")
+
+
+def test_links_built_from_response_data_are_limited_to_http() -> None:
+    """Escaping does not stop a ``javascript:`` URL; every dynamic href is checked."""
+    script = (WEB / "app.js").read_text(encoding="utf-8")
+    hrefs = re.findall(r'href="\$\{esc\(([^)]*\)?)\)\}"', script)
+    assert hrefs, "no dynamic hrefs found; did the markup change?"
+    for expr in hrefs:
+        assert expr.startswith("safeHref(") or expr in {"href", "tree"}, expr
+    assert "const href = safeHref(template" in script
+    assert "? safeHref(meta.source_url_template" in script
+
+
+def test_the_page_leads_with_attack_paths_and_security_drift(page: str) -> None:
+    """The product is positioned on trust boundaries, attack paths and drift."""
+    markup = (WEB / "index.html").read_text(encoding="utf-8")
+    for step in ("Discover AI components", "Map trust boundaries",
+                 "Identify attack paths", "Detect security drift"):
+        assert step in markup, step
+    assert 'data-view-link="compare">Security drift' in markup
+    assert '<h1 id="compare-title">Security drift detection</h1>' in markup
+    # The summary counts trust boundaries from the analyzer's paths, and never
+    # counts the "unknown" placeholder as one.
+    assert "function trustBoundaries(graph)" in page
+    assert 'b !== "unknown"' in page

@@ -24,7 +24,13 @@ function storeApiBase(value) {
   } catch (_) { /* nothing to do: the address still applies to this page load */ }
 }
 
-let apiOverride = new URLSearchParams(location.search).get("api") || storedApiBase();
+// Only an address the visitor chose (saved under Advanced) is used. A shared
+// link's ?api= is offered, never applied silently: otherwise anyone could send
+// a link that routes the visitor's repository URL to their own server and shows
+// whatever "results" that server returns.
+let apiOverride = storedApiBase();
+const linkedApi = (new URLSearchParams(location.search).get("api") || "").trim()
+  .replace(/\/$/, "");
 
 function apiBase() {
   if (apiOverride) return apiOverride.replace(/\/$/, "");
@@ -47,6 +53,11 @@ let scannerVersion = "";
 const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 function esc(s) {
   return (s == null ? "" : String(s)).replace(/[&<>"']/g, (c) => ESC[c]);
+}
+// Links built from response data (forge URLs, advisory URLs) open only as
+// http(s). Escaping alone would still let a javascript: or data: URL through.
+function safeHref(u) {
+  return typeof u === "string" && /^https?:\/\//i.test(u.trim()) ? u.trim() : null;
 }
 function evLoc(ev) {
   if (!ev) return "";
@@ -304,7 +315,7 @@ function provenanceHtml(meta) {
   if (meta.ref) parts.push(`ref <code>${esc(meta.ref)}</code>`);
   if (meta.commit) {
     const tree = meta.source_url_template
-      ? meta.source_url_template.replace("{path}", "").replace(/#.*$/, "") : null;
+      ? safeHref(meta.source_url_template.replace("{path}", "").replace(/#.*$/, "")) : null;
     const short = esc(meta.commit.slice(0, 12));
     parts.push(tree
       ? `commit <a href="${esc(tree)}" target="_blank" rel="noopener noreferrer"><code>${short}</code></a>`
@@ -328,8 +339,10 @@ function srcLink(ev) {
   const meta = (lastResult && lastResult.metadata) || {};
   const template = meta.source_url_template;
   if (!template || !ev.file || ev.file.startsWith("<")) return `<code>${esc(text)}</code>`;
-  const href = template.replace("{path}", ev.file.split("/").map(encodeURIComponent).join("/"))
-    .replace("{line}", String(ev.line_start || 1));
+  const href = safeHref(template
+    .replace("{path}", ev.file.split("/").map(encodeURIComponent).join("/"))
+    .replace("{line}", String(ev.line_start || 1)));
+  if (!href) return `<code>${esc(text)}</code>`;
   return `<a class="src" href="${esc(href)}" target="_blank" rel="noopener noreferrer">`
     + `<code>${esc(text)}</code></a>`;
 }
@@ -423,8 +436,10 @@ function renderScore(d) {
 
 function advisoryHtml(f) {
   const a = f.advisory;
-  const links = (a.urls || []).map(u => `<a href="${esc(u)}" target="_blank" `
-    + `rel="noopener noreferrer">${esc(u.split("/").pop())}</a>`).join(", ");
+  const links = (a.urls || []).map(u => safeHref(u)
+    ? `<a href="${esc(safeHref(u))}" target="_blank" `
+      + `rel="noopener noreferrer">${esc(u.split("/").pop())}</a>`
+    : esc(String(u).split("/").pop())).join(", ");
   const linked = new Set((a.urls || []).map(u => u.split("/").pop()));
   const aliases = (a.ids || []).filter(i => !linked.has(i));
   const rated = (a.severity_sources || []).map(s => `${esc(s.advisory_id)}: `
@@ -824,6 +839,23 @@ function renderApiLine() {
   $("apiLine").textContent = sameOrigin
     ? "Analysis backend: this server"
     : "Analysis backend: " + base;
+  // Outside the disclosure too: the visitor should always see where a
+  // repository URL is about to be sent when it is not this server.
+  const note = $("backendNote");
+  note.hidden = sameOrigin;
+  note.textContent = sameOrigin ? "" : "Analyses are sent to " + base + ".";
+}
+
+// A shared link asked for another backend: show it, prefilled, and let the
+// visitor decide. Returns true when the visitor still has to choose.
+function offerLinkedApi() {
+  if (!linkedApi || linkedApi === apiBase() || !isRepositoryUrl(linkedApi)) return false;
+  $("advancedInfo").open = true;
+  $("apiEndpoint").value = linkedApi;
+  setStatus("This link asks to send analyses to " + linkedApi + ". Your repository URL "
+    + "and the results would go to that server. Choose \u201cUse this backend\u201d only "
+    + "if you trust it.", true);
+  return true;
 }
 
 function showApiEndpointField(message) {
@@ -1604,12 +1636,12 @@ function renderVerdicts(drift, privileges, demo) {
   if (drift.security_boundary_changed) {
     const proven = added.filter(c => c.evidence_level === "proven_static").length;
     box.className = "verdict bad";
-    box.innerHTML = `<p class="verdict-label">INPUT-TO-TOOL PATHS</p>`
+    box.innerHTML = `<p class="verdict-label">ATTACK PATHS (INPUT → TOOL)</p>`
       + `<p class="verdict-value">Changed</p><p class="verdict-note">${added.length} new agent`
       + ` capability path(s), ${proven} proven statically. A static path, not a proven exploit.</p>`;
   } else {
     box.className = unresolved.length ? "verdict warn" : "verdict ok";
-    box.innerHTML = `<p class="verdict-label">INPUT-TO-TOOL PATHS</p>`
+    box.innerHTML = `<p class="verdict-label">ATTACK PATHS (INPUT → TOOL)</p>`
       + `<p class="verdict-value">Unchanged</p><p class="verdict-note">${unresolved.length
         ? `${unresolved.length} unresolved input(s) to review — not proven either way.`
         : "No new path from untrusted input to privileged instructions or a bound tool."}</p>`;
@@ -2250,6 +2282,23 @@ function agentState(report) {
     + `supplied policies: ${allowed} path(s) potentially allowed.` };
 }
 
+// Distinct trust boundaries that untrusted input was traced across, from the
+// analyzer's exposure and impact paths. "unknown" is a placeholder for paths the
+// analyzer could not classify, so it is not counted as a boundary.
+function trustBoundaries(graph) {
+  const paths = [...((graph && graph.exposure_paths) || []),
+    ...((graph && graph.impact_paths) || [])];
+  const seen = new Set();
+  for (const p of paths) {
+    const b = p && p.trust_boundary;
+    if (typeof b === "string" && b && b !== "unknown") seen.add(b);
+  }
+  return [...seen].sort();
+}
+function trustBoundaryLabel(b) {
+  return String(b).replace(/_to_/g, " → ").replace(/_/g, " ");
+}
+
 function renderSummary(d) {
   const h = d.headline || { status: "no_findings", label: "No findings from the applied rules",
     detail: "" };
@@ -2265,11 +2314,29 @@ function renderSummary(d) {
     + `<span>${esc(label)}</span>${note ? `<small>${esc(note)}</small>` : ""}</div>`;
   const sevNote = ["critical", "high", "medium", "low"].filter(s => sevs[s])
     .map(s => `${sevs[s]} ${s}`).join(" · ");
+  // Ordered as the product reads: what an attacker could reach first (attack
+  // paths across trust boundaries), then the AI inventory, then packages.
   const tiles = [
     tile((d.findings || []).length, "findings",
       h.status === "action_required" ? "is-bad" : h.status === "review" ? "is-warn" : "",
       sevNote || "none from the applied rules"),
   ];
+  if (impact.length) {
+    tiles.push(tile(impact.length, "attack paths", "is-bad",
+      "untrusted input reaches a tool an agent can call"));
+  }
+  const boundaries = trustBoundaries(d.graph);
+  if (boundaries.length) {
+    tiles.push(tile(boundaries.length, "trust boundaries crossed", "is-warn",
+      boundaries.map(trustBoundaryLabel).join(" · ")));
+  }
+  tiles.push(tile(scope.production_ai_components ?? aiTotal, "AI components in production code",
+    "", scope.excluded_non_production_entities
+      ? `${scope.excluded_non_production_entities} more in test/example/docs` : ""));
+  if (agent.state !== "not_detected") {
+    tiles.push(tile((d.agent_security && d.agent_security.agents || []).length, "agents",
+      agent.state === "failed" ? "is-warn" : "", agent.state.replace("_", " ")));
+  }
   if (dep) {
     tiles.push(tile(dep.total, "packages",
       "", `${dep.direct} direct · ${dep.transitive} transitive · relations known for `
@@ -2278,16 +2345,6 @@ function renderSummary(d) {
   if (vuln.length) {
     tiles.push(tile(vuln.length, "vulnerable packages", "is-bad",
       `${vuln.filter(v => v.recommended_version).length} with a known fixed release`));
-  }
-  tiles.push(tile(scope.production_ai_components ?? aiTotal, "AI components in production code",
-    "", scope.excluded_non_production_entities
-      ? `${scope.excluded_non_production_entities} more in test/example/docs` : ""));
-  if (impact.length) {
-    tiles.push(tile(impact.length, "input-to-tool paths", "is-bad", "untrusted input reaches a bound tool"));
-  }
-  if (agent.state !== "not_detected") {
-    tiles.push(tile((d.agent_security && d.agent_security.agents || []).length, "agents",
-      agent.state === "failed" ? "is-warn" : "", agent.state.replace("_", " ")));
   }
 
   const contexts = {};
@@ -2479,7 +2536,7 @@ document.querySelectorAll(".stage-toggle button").forEach(b => {
 $("driftDemoPolicy").addEventListener("click", () => runPrivilegeScenario("agent-privilege-drift", $("driftDemoPolicy")));
 $("driftDemoMcp").addEventListener("click", () => runPrivilegeScenario("mcp-tool-exposure", $("driftDemoMcp")));
 
-// ── views: Analyze (default) and Compare changes ──────────────────────────────
+// ── views: Analyze (default) and Security drift ───────────────────────────────
 function showView(name) {
   document.querySelectorAll(".view").forEach(v => { v.hidden = v.dataset.view !== name; });
   document.querySelectorAll("[data-view-link]").forEach(a => {
@@ -2535,7 +2592,9 @@ const preset = params.get("repo");
 
 // Confirm the backend first: an autostarted analysis against a static host
 // would otherwise fail with an error the visitor never asked for.
-checkBackend().then((ready) => {
+// A link that names another backend is offered first, and nothing starts
+// automatically until the visitor has accepted it.
+if (!offerLinkedApi()) checkBackend().then((ready) => {
   if (!ready) return;
   if (params.get("demo") === "1") runDemo();
   else if (preset) { $("repo").value = preset; scan(); }

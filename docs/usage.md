@@ -354,7 +354,9 @@ aibom serve                        # then open http://localhost:8000
 `aibom serve` they are the same origin and it just works. If you host `web/`
 somewhere static (GitHub Pages, a CDN), the page checks for a backend on load
 and asks for its address — the **Analysis backend** field, remembered in the
-browser, or `?api=https://backend.example.com` for a shareable link. Point it at
+browser, or `?api=https://backend.example.com` for a shareable link (the
+visitor confirms it once with *Use this backend*; a link never switches the
+backend silently). Point it at
 a backend reachable over HTTPS whose `AIBOM_CORS_ORIGINS` allows your page.
 
 The backend shallow-clones the URL into a throwaway temp dir, runs the same
