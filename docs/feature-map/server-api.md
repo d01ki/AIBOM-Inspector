@@ -45,12 +45,18 @@ At most `AIBOM_MAX_CONCURRENT_SCANS` (default 4) clone-and-scan requests run
 at once, shared by `/api/scan`, `/api/scan/stream`, `/api/report`,
 `/api/sarif` and `/api/diff`; one over the cap gets 503 with `Retry-After`
 immediately. A streamed scan holds its slot until its worker ends, including
-after a disconnect. Demo endpoints are not capped (no clone).
+after a disconnect. Demo endpoints are not capped (no clone); their
+results are deterministic and computed once per process, so repeating a
+demo request cannot keep the server's CPU busy.
 
 Every response carries `X-Content-Type-Options: nosniff`,
-`X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`; HTML (the UI and
-`/api/report`) also gets a Content-Security-Policy with `script-src 'self'`,
-so an escaping bug cannot run an injected inline handler.
+`X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`,
+`Strict-Transport-Security`, `Cross-Origin-Opener-Policy: same-origin` and a
+`Permissions-Policy`; HTML (the UI and `/api/report`) also gets a
+Content-Security-Policy with `script-src 'self'`, so an escaping bug cannot
+run an injected inline handler. Everything outside `/api/` is served with
+`Cache-Control: no-cache`, so a deploy never pairs a new page with a cached
+older script.
 
 ## How to verify
 

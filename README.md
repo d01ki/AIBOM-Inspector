@@ -1,9 +1,19 @@
 # AIBOM Inspector
 
-**Find the AI in a repository and what an attacker could make it do.**
-A static, evidence-backed AI Bill of Materials scanner: models, SDKs, prompts,
-agents, MCP servers and every dependency, each traced to a `file:line`.
-It never executes the scanned code or loads a model.
+**Find the attack paths in agentic AI applications, and the ones a change introduces.**
+
+As agentic AI applications combine models, prompts, autonomous agents and
+external tools, SBOMs and AIBOMs show what is there but little about the
+security risks of how those parts interact. AIBOM Inspector is an
+open-source security analysis tool that discovers AI components, maps trust
+boundaries, and identifies potential attack paths through evidence-based
+static analysis. Every claim is traced to a `file:line`; it never executes
+the scanned code or loads a model.
+
+Its key capability is **Security Drift Detection**: it finds newly introduced
+attack paths even when the AI component inventory is unchanged, so security
+teams can see how a change in behavior creates risk, not only which
+components exist.
 
 [![CI](https://github.com/d01ki/AIBOM-Inspector/actions/workflows/ci.yml/badge.svg)](https://github.com/d01ki/AIBOM-Inspector/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)

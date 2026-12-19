@@ -12,7 +12,10 @@ backend (`?api=`).
 
 `aibom serve`, then `http://localhost:8000/`. `?repo=<url>` pre-fills the
 form and starts the scan, `?demo=1` runs the bundled demo, and `?api=<url>`
-selects a backend.
+offers a backend: the address is prefilled under *Advanced* and used only
+after the visitor chooses *Use this backend*; nothing starts automatically
+until then. A backend other than the page's own origin is always named
+under the scan form.
 
 ## Source
 
@@ -56,6 +59,11 @@ The verify_ui JSON shows `"status": "PASS"`, `edges == edges_with_arrow`, and
 `verify-out/<run>/ui-<fixture>.png` and `.json`.
 
 ## Known gaps / what usually breaks
+
+A link that applied `?api=` silently could route a visitor's repository URL
+to any server and show that server's "results"; `tests/test_web_ui.py`
+now guards the consent step, and that every `href` built from response data
+goes through `safeHref` (http and https only).
 
 The page has no JS unit-test harness. Behavior is only proven by the
 browser run. The attack-path visualization (impact and exposure paths) is not

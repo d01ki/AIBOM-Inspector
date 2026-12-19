@@ -9,7 +9,7 @@ name: Deploy web UI to GitHub Pages
 # remembered in the browser) when there is none. Run that backend with
 # `aibom serve` or the Docker image, reachable over HTTPS with CORS allowing
 # the Pages origin (AIBOM_CORS_ORIGINS). `?api=https://backend.example.com`
-# preselects it in a shareable link.
+# prefills it in a shareable link; the visitor confirms it once.
 
 on:
   workflow_dispatch:

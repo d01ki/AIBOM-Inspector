@@ -1,8 +1,7 @@
 <!DOCTYPE html>
-<html lang="en" translate="no">
+<html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AIBOM Inspector</title>
 <meta name="description" content="See the AI models, SDKs, dependencies and risks in a repository, with every claim traced to a file and line.">
@@ -27,7 +26,7 @@
       </a>
       <nav class="app-nav" aria-label="Main">
         <a href="#analyze" data-view-link="analyze" aria-current="page">Analyze</a>
-        <a href="#compare" data-view-link="compare">Compare changes</a>
+        <a href="#compare" data-view-link="compare">Security drift <span class="nav-badge">Key</span></a>
         <a href="#help" data-view-link="analyze">Help</a>
         <a href="https://github.com/d01ki/AIBOM-Inspector#readme"
            target="_blank" rel="noopener noreferrer">Docs ↗</a>
@@ -38,11 +37,37 @@
   <main class="page" id="workspace">
   <div class="view" data-view="analyze" id="analyzeView">
     <section class="intro" aria-labelledby="page-title">
-      <h1 id="page-title">See the AI models, SDKs, dependencies and risks in a repository</h1>
-      <p>Paste a public repository URL. AIBOM Inspector reads the code and manifests as text,
-        lists every dependency and AI component, and reports known vulnerabilities and risky
-        agent paths. Every result points to the file and line it came from.</p>
+      <p class="overline">Security analysis for agentic AI applications</p>
+      <h1 id="page-title">See how untrusted input could reach your agents' tools</h1>
+      <p>SBOMs and AIBOMs list components. They say little about what those components can do
+        together. AIBOM Inspector discovers the models, prompts, agents, MCP servers and tools in
+        a repository, maps the trust boundaries between them, and traces attack paths through
+        evidence-based static analysis. Every result cites the file and line it came from.</p>
     </section>
+
+    <ol class="capabilities" aria-label="What AIBOM Inspector does">
+      <li>
+        <span class="cap-step" aria-hidden="true">1</span>
+        <strong>Discover AI components</strong>
+        <span>Models, prompts, agents, MCP servers, tools and every dependency.</span>
+      </li>
+      <li>
+        <span class="cap-step" aria-hidden="true">2</span>
+        <strong>Map trust boundaries</strong>
+        <span>Where HTTP, CLI, file or retrieval input enters prompts and agents.</span>
+      </li>
+      <li>
+        <span class="cap-step" aria-hidden="true">3</span>
+        <strong>Identify attack paths</strong>
+        <span>Untrusted input → prompt → agent → tool → shell, file or network.</span>
+      </li>
+      <li class="cap-key">
+        <span class="cap-step" aria-hidden="true">4</span>
+        <strong>Detect security drift</strong>
+        <span>New attack paths between revisions, even when the component inventory is
+          unchanged. <a href="#compare">Compare two revisions</a></span>
+      </li>
+    </ol>
 
     <section class="panel scan-panel" id="scanSection" aria-labelledby="scan-title">
       <h2 id="scan-title" class="visually-hidden">Analyze a repository</h2>
@@ -64,6 +89,7 @@
         <span class="muted">or</span>
         <button class="link" id="loadExample" type="button">use a public example URL</button>
       </div>
+      <p class="backend-note" id="backendNote" hidden></p>
 
       <details class="disclosure" id="sampleInfo">
         <summary>What the sample contains</summary>
@@ -397,7 +423,7 @@
             <li><strong>Agent and tool paths:</strong>
               <button class="link" type="button" data-example="demo">the bundled sample</button>.</li>
             <li><strong>Changes between revisions:</strong>
-              <a href="#compare">Compare changes</a> (bundled demos or your repository).</li>
+              <a href="#compare">Security drift</a> (bundled demos or your repository).</li>
           </ul>
         </section>
         <section>
@@ -415,11 +441,19 @@
 
   <div class="view" data-view="compare" id="compareView" hidden>
     <section class="intro" aria-labelledby="compare-title">
-      <h1 id="compare-title">Compare changes between two revisions</h1>
-      <p>Two scans of the same repository are compared on separate questions: did the
-        components change, did a new path appear from untrusted input to a tool an agent can
-        call, and did an agent gain cloud permissions. The component list can stay identical
-        while the other two change.</p>
+      <p class="overline">Key capability</p>
+      <h1 id="compare-title">Security drift detection</h1>
+      <p>A one-line prompt change can open a new attack path while the models, SDKs and
+        packages stay the same, so an SBOM or AIBOM diff reports no change. Compare two
+        revisions of a repository to find attack paths a change introduced, even when the AI
+        component inventory is identical.</p>
+      <ul class="drift-questions" aria-label="Questions each comparison answers separately">
+        <li><strong>Components</strong><span>Did the AI inventory change?</span></li>
+        <li class="is-key"><strong>Attack paths</strong><span>Can untrusted input now reach a
+          tool an agent can call?</span></li>
+        <li><strong>Agent permissions</strong><span>Did an agent gain cloud or MCP
+          privileges?</span></li>
+      </ul>
     </section>
 
     <section class="panel results-area compare-area" id="compareSection" aria-labelledby="compare-form-title">
