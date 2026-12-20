@@ -9,8 +9,8 @@ shared, unauthenticated instance needs on top:
   in any 60 seconds (default 6). Over either limit is 429 + ``Retry-After``.
   ``0`` turns a limit off.
 * :func:`client_key`: who the client is. The socket peer by default. Behind
-  a proxy that appends the caller to ``X-Forwarded-For`` (Cloud Run, a load
-  balancer), set ``AIBOM_TRUSTED_PROXY_HOPS`` to the number of such proxies;
+  a proxy that appends the caller to ``X-Forwarded-For`` (a reverse proxy or
+  load balancer), set ``AIBOM_TRUSTED_PROXY_HOPS`` to the number of such proxies;
   only entries those proxies appended are trusted, so a client cannot pick its
   own key by sending the header.
 * :class:`BodyLimit`: request bodies over ``AIBOM_MAX_BODY_BYTES`` (default
