@@ -58,8 +58,8 @@ Each client is also limited: at most `AIBOM_MAX_SCANS_PER_CLIENT` (default
 2) of those analyses at once and `AIBOM_SCANS_PER_MINUTE` (default 6) started
 in any 60 seconds; over either is 429 with `Retry-After` (`0` turns a limit
 off). The client is the socket peer, or, with `AIBOM_TRUSTED_PROXY_HOPS=N`,
-the address the last N proxies appended to `X-Forwarded-For` (1 for Cloud Run
-directly or through a domain mapping). Request bodies over
+the address the last N proxies appended to `X-Forwarded-For` (1 behind a
+single reverse proxy or load balancer). Request bodies over
 `AIBOM_MAX_BODY_BYTES` (default 65536) are refused with 413 before parsing, and
 `repo_url` / refs are capped at 2048 / 256 characters (422).
 

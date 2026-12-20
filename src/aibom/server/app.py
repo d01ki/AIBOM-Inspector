@@ -73,7 +73,7 @@ _SECURITY_HEADERS = [
     (b"x-frame-options", b"DENY"),
     (b"referrer-policy", b"no-referrer"),
     # Browsers ignore HSTS on plain-http responses, so local http use is unaffected;
-    # behind a TLS front end (Cloud Run) it pins the site to https.
+    # behind a TLS front end (a reverse proxy or PaaS) it pins the site to https.
     (b"strict-transport-security", b"max-age=31536000"),
     (b"cross-origin-opener-policy", b"same-origin"),
     (b"permissions-policy", b"camera=(), microphone=(), geolocation=(), payment=()"),

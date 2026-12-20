@@ -10,9 +10,9 @@
 
 最初は `chatbot` で関係と根拠を見せます。モデルとデータセットの棚卸しには `pipelines`、RAG のコードと実行時設定の境界を説明する場合は `rag` を使います。解析対象は公開ソースで、起動や API キーは不要です。
 
-## 公開版またはローカルの Web UI
+## ローカルの Web UI
 
-[公開版](https://aibom-inspector.com/)を開きます。ローカルで起動する場合は Docker Desktop を開始し、Docker 連携済みの WSL から AIBOM Inspector のルートで次を実行して、[http://localhost:8000/](http://localhost:8000/) を開きます。
+Docker Desktop を開始し、Docker 連携済みの WSL から AIBOM Inspector のルートで次を実行して、[http://localhost:8000/](http://localhost:8000/) を開きます。
 
 ```bash
 docker compose up -d --build --wait aibom
