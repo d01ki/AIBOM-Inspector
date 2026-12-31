@@ -33,6 +33,10 @@ The cross-file candidate adds a proven path (`routes/api.py:11 →
 prompts/builder.py:8 → assistant/main.py:9 → tools/executor.py:16`), and
 `--fail-on high` exits 1. Identical revisions exit 0.
 
+Both demo pairs (Python and TypeScript) go from no path to one and back to none
+on the fixed revision. The baseline doubles as the fix, so it must have no
+finding of its own: keep the TypeScript user message a fixed string.
+
 ## Error paths
 
 A missing revision path is a clean error. An `unknown` evidence level never

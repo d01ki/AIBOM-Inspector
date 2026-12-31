@@ -65,10 +65,8 @@ def test_route_to_tool_path_crosses_four_files() -> None:
     assert capability.controlled_parameters == ["command"]
     assert {item.file for item in capability.source_evidence} == {"lib/tools/diagnostics.ts"}
 
-    # The route also sends the problem as the user message: a second, weaker path.
-    path, message = build_impact_paths(inventory)
+    [path] = build_impact_paths(inventory)
     assert (path.path_class, path.severity.value) == ("instruction", "critical")
-    assert (message.path_class, message.severity.value) == ("direct_input", "high")
     assert "approved runbooks" not in prompt.model_dump_json()
 
 
@@ -112,10 +110,24 @@ def test_identical_bom_baseline_has_no_privileged_path() -> None:
     assert prompt.user_controlled is False
     assert prompt.capabilities  # the same tool is still bound
     user = [e for e in inventory.entities if isinstance(e, Prompt) and e.kind == "user"]
-    assert user and user[0].user_controlled is True  # user role alone is not privileged
-    # The instructions hold, but a remote user still talks to a shell tool.
-    [path] = build_impact_paths(inventory)
-    assert (path.path_class, path.severity.value) == ("direct_input", "high")
+    assert user and user[0].user_controlled is not True  # a fixed task, not the request
+    assert build_impact_paths(inventory) == []
+
+
+def test_request_as_user_message_is_a_second_weaker_path(tmp_path: Path) -> None:
+    """The demo keeps the user message fixed; sending the request there must still count."""
+    message = "prompt: 'Diagnose the reported problem with the approved runbooks.',"
+    expected = {
+        "xfile-ts-baseline": [("direct_input", "high")],
+        "xfile-ts-candidate": [("instruction", "critical"), ("direct_input", "high")],
+    }
+    for name, paths in expected.items():
+        root = tmp_path / name
+        shutil.copytree(FIXTURES / name, root)
+        _edit(root, "lib/agent.ts", message, "prompt: problem,")
+        found = build_impact_paths(run_scan(root).inventory)
+        assert [(path.path_class, path.severity.value) for path in found] == paths
+        assert len({path.route_label for path in found}) == len(found)
 
 
 def test_unbound_tool_is_not_a_capability(tmp_path: Path) -> None:
@@ -169,8 +181,7 @@ def test_dynamic_import_stays_unresolved(tmp_path: Path) -> None:
     )
     prompt = _system(run_scan(root).inventory)
     assert prompt.user_controlled is not True
-    paths = build_impact_paths(run_scan(root).inventory)
-    assert [path.path_class for path in paths] == ["direct_input"]
+    assert build_impact_paths(run_scan(root).inventory) == []
 
 
 # -- stability ----------------------------------------------------------------
