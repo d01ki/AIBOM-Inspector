@@ -21,7 +21,8 @@
   lockfiles are read by a small built-in reader for the subset package
   managers write (no YAML dependency); a construct outside it is skipped, not
   guessed. yarn classic does not mark direct dependencies, so their scope
-  comes from `package.json`. `bun.lock` / `bun.lockb` are not read; when one is present, the
+  comes from `package.json`. The pnpm version that a lockfile pins for itself
+  is not listed as a dependency. `bun.lock` / `bun.lockb` are not read; when one is present, the
   analysis limits and `cisa:coverage-note` name it as found but not parsed;
   `go.sum` records module-tree hashes rather than artifact digests, so it is
   not used (`go.mod` already lists resolved versions).

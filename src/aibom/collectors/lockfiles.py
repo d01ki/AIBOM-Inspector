@@ -352,15 +352,24 @@ class LockfileCollector(Collector):
         ``snapshots:`` (the dependencies it resolved, per peer set); v5 and v6
         keep both in ``packages:``. Direct dependencies are what any importer
         (the root or a workspace package) lists, minus ``link:`` workspaces.
+
+        Newer pnpm writes a YAML document for its own version and config
+        dependencies before the project's. pnpm itself is not a dependency.
         """
-        doc = blockyaml.parse(text)
-        major = _pnpm_major(doc.scalar("lockfileVersion"))
         lines = text.splitlines()
+        for doc in blockyaml.parse_all(text):
+            if not _pnpm_only_pins_itself(doc):
+                self._parse_pnpm_document(inventory, doc, lines, rel)
+
+    def _parse_pnpm_document(
+        self, inventory: Inventory, doc: blockyaml.Node, lines: list[str], rel: str
+    ) -> None:
+        major = _pnpm_major(doc.scalar("lockfileVersion"))
         importers = doc.get("importers")
         projects = list(importers.children.values()) if importers else [doc]
         direct: set[str] = set()
         for project in projects:
-            for group in _PNPM_DEP_GROUPS:
+            for group in (*_PNPM_DEP_GROUPS, "configDependencies"):
                 deps = project.get(group)
                 for dep_name, dep in deps.children.items() if deps else ():
                     resolved = dep.scalar("version") if dep.children else dep.value
@@ -831,6 +840,18 @@ def _pnpm_major(version: str | None) -> int:
         return int(float(version or ""))
     except ValueError:
         return 9
+
+
+def _pnpm_only_pins_itself(doc: blockyaml.Node) -> bool:
+    """Whether the document records the package manager and nothing the project uses."""
+    importers = doc.get("importers")
+    groups = {
+        name
+        for project in (importers.children.values() if importers else ())
+        for name, group in project.children.items()
+        if group.children
+    }
+    return groups == {"packageManagerDependencies"}
 
 
 def _pnpm_base(key: str) -> str:

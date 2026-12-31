@@ -15,8 +15,8 @@ from pathlib import Path
 import pytest
 
 from aibom.collectors.dependencies import DependencyCollector
-from aibom.collectors.lockfiles import LockfileCollector
-from aibom.inventory import Inventory, ScanMetadata
+from aibom.collectors.lockfiles import _PARSERS, LockfileCollector
+from aibom.inventory import GRAPH_LOCKFILES, Inventory, ScanMetadata, dependencies_resolved
 from aibom.models.entities import DependencyScope, EntityType, Package, RelationshipType
 
 FIXTURES = Path(__file__).parent / "fixtures" / "locked-js-app"
@@ -122,6 +122,90 @@ def test_pnpm9_edges_come_from_snapshots_and_cite_the_line(pnpm9: Inventory) -> 
         ev = rel.source_evidence[0]
         assert ev.file == "pnpm-lock.yaml"
         assert names[rel.target_id] in _line(lock, ev.line_start)
+
+
+_PNPM_ENV_DOCUMENT = f"""---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    configDependencies: {{}}
+    packageManagerDependencies:
+      pnpm:
+        specifier: 12.0.0
+        version: 12.0.0
+
+packages:
+
+  '@pnpm/exe.linux-x64@12.0.0':
+    resolution: {{integrity: {SRI}}}
+
+  pnpm@12.0.0:
+    resolution: {{integrity: {SRI}}}
+
+snapshots:
+
+  '@pnpm/exe.linux-x64@12.0.0':
+    optional: true
+
+  pnpm@12.0.0:
+    optionalDependencies:
+      '@pnpm/exe.linux-x64': 12.0.0
+
+---
+"""
+
+
+def test_pnpm_reads_the_project_document_after_the_package_managers_own(
+    tmp_path: Path, pnpm9: Inventory
+) -> None:
+    """vercel/ai-chatbot: pnpm pins itself in a first YAML document.
+
+    Reading only that one listed pnpm's binaries and none of the project's
+    packages. pnpm itself is the tool that installs, not a dependency.
+    """
+    project = (FIXTURES / "pnpm-v9" / "pnpm-lock.yaml").read_text(encoding="utf-8")
+    lock = tmp_path / "pnpm-lock.yaml"
+    lock.write_text(_PNPM_ENV_DOCUMENT + project, encoding="utf-8")
+    inv = _scan(tmp_path)
+    assert set(_packages(inv)) == set(_packages(pnpm9))
+    assert _edges(inv) == _edges(pnpm9)
+    assert _packages(inv)["react"].dependency_scope is DependencyScope.DIRECT
+    # Lines count from the top of the file, not of the document.
+    for name, package in _packages(inv).items():
+        assert name in _line(lock, package.source_evidence[0].line_start)
+    names = {e.id: e.name for e in inv.entities}
+    for rel in inv.relationships:
+        assert names[rel.target_id] in _line(lock, rel.source_evidence[0].line_start)
+
+
+def test_pnpm_config_dependencies_are_inventoried(tmp_path: Path) -> None:
+    """Unlike pnpm itself, a config dependency is a package the project chose to run."""
+    (tmp_path / "pnpm-lock.yaml").write_text(
+        f"""---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    configDependencies:
+      my-hooks:
+        specifier: 1.0.0
+        version: 1.0.0
+
+packages:
+
+  my-hooks@1.0.0:
+    resolution: {{integrity: {SRI}}}
+
+---
+lockfileVersion: '9.0'
+""",
+        encoding="utf-8",
+    )
+    package = _packages(_scan(tmp_path))["my-hooks"]
+    assert package.dependency_scope is DependencyScope.DIRECT
 
 
 def test_pnpm9_package_evidence_is_its_packages_entry(pnpm9: Inventory) -> None:
@@ -299,3 +383,22 @@ def test_bun_lockfiles_are_still_recorded_as_unparsed(tmp_path: Path) -> None:
     (tmp_path / "bun.lockb").write_bytes(b"\x00bun")
     inv = _scan(tmp_path)
     assert inv.stats.lockfiles_unparsed == ["bun.lockb"]
+
+
+# -- what the reports say about it ---------------------------------------------
+
+
+@pytest.mark.parametrize("project", ["pnpm-v6", "pnpm-v9", "yarn-v1", "yarn-berry"])
+def test_locked_packages_are_not_reported_as_unresolved(project: str) -> None:
+    from aibom.report.html import coverage_notes
+
+    inv = _scan(FIXTURES / project)
+    packages = [e for e in inv.entities if isinstance(e, Package)]
+    assert packages and all(dependencies_resolved(p) for p in packages)
+    assert not any("relations unresolved" in note for note in coverage_notes(inv))
+
+
+def test_every_lockfile_with_a_graph_is_known_as_one() -> None:
+    """A parser added without this list reports its own packages as unresolved."""
+    assert set(_PARSERS) - GRAPH_LOCKFILES == {"pipfile.lock"}
+    assert set(_PARSERS) >= GRAPH_LOCKFILES

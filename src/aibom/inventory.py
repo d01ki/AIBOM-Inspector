@@ -212,7 +212,7 @@ class Inventory(BaseModel):
 #: and hash-pinned requirements pin versions but do not say who needs whom.
 GRAPH_LOCKFILES = frozenset({
     "package-lock.json", "poetry.lock", "uv.lock", "cargo.lock", "composer.lock",
-    "gemfile.lock",
+    "gemfile.lock", "pnpm-lock.yaml", "yarn.lock",
 })
 
 

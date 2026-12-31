@@ -35,13 +35,29 @@ class Node:
 
 
 def parse(text: str) -> Node:
-    """Parse ``text`` into a tree of :class:`Node`; the root is line 0."""
+    """Parse the first YAML document in ``text``; see :func:`parse_all`."""
+    return parse_all(text)[0]
+
+
+def parse_all(text: str) -> list[Node]:
+    """One tree of :class:`Node` per ``---`` document; each root is line 0.
+
+    Lines count from the top of ``text`` in every document. An empty text is
+    one empty document.
+    """
     root = Node(line=0)
+    documents = [root]
     stack: list[tuple[int, Node]] = [(-1, root)]
     skip_deeper_than: int | None = None
     for lineno, raw in enumerate(text.splitlines(), 1):
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
+            continue
+        if raw.rstrip() == "---":
+            if root.children or root.items:
+                root = Node(line=0)
+                documents.append(root)
+            stack, skip_deeper_than = [(-1, root)], None
             continue
         indent = len(raw) - len(raw.lstrip(" "))
         if skip_deeper_than is not None:
@@ -72,7 +88,7 @@ def parse(text: str) -> Node:
             skip_deeper_than = indent
         else:
             node.value = unquote(rest)
-    return root
+    return documents
 
 
 def _split_key(text: str) -> tuple[str, str] | None:

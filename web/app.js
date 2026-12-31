@@ -551,7 +551,7 @@ function renderDependencies(dep) {
   notice.innerHTML = !s.relations_resolved
     ? `<strong>Dependency relations unresolved:</strong> ${s.total} package(s) detected, but no `
       + "lockfile that records package-to-package dependencies was found (package-lock.json, "
-      + "poetry.lock, uv.lock, Cargo.lock, composer.lock, Gemfile.lock). Their own dependencies "
+      + "pnpm-lock.yaml, yarn.lock, poetry.lock, uv.lock, Cargo.lock, composer.lock, Gemfile.lock). Their own dependencies "
       + "are <em>unknown</em>, not absent, and transitive packages are missing from this list."
     : `Relations are known for ${s.relations_resolved} of ${s.total} package(s), from `
       + `${esc(s.graph_lockfiles.join(", "))}. The rest show “unknown”.`;

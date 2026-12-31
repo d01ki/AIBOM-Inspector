@@ -130,7 +130,11 @@ counts, the panel text, and console errors).
   version; a `link:` workspace reported as a package; a peer *range* in
   `packages:` drawn as an edge (only `snapshots:` resolve peers); yarn
   berry's cache `checksum` reported as the artifact digest; the berry
-  `@workspace:` entry (the project itself) reported as a dependency. Each
+  `@workspace:` entry (the project itself) reported as a dependency; only the
+  first YAML document read, which in newer pnpm pins pnpm itself, so
+  `vercel/ai-chatbot` listed pnpm's binaries and none of its packages; a
+  parser whose file is missing from `GRAPH_LOCKFILES`, so every package it
+  resolved was still reported as "relations unresolved". Each
   has a negative test in `tests/test_js_lockfiles.py`.
 - PHP and Ruby source imports are not linked (`openai-php/client`,
   `ruby-openai` stay unlinked to models).
