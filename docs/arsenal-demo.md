@@ -14,7 +14,7 @@
 
 | パターン | オフライン解析の見出し | 指摘 |
 | --- | --- | --- |
-| `chatbot` | Action required | High 1件（`AIBOM-PROMPT-004`）、Low 2件 |
+| `chatbot` | Action required | High 1件（`AIBOM-PROMPT-004`） |
 | `pipelines` | Review | Low 10件 |
 | `rag` | No findings from the applied rules | なし |
 
@@ -69,10 +69,10 @@ docker image load -i aibom-out/aibom-inspector.tar
 
 | パターン | 公開版・Docker 版の Web API | オフライン解析 | オフライン解析時間 |
 | --- | --- | --- | --- |
-| `chatbot` | 両方で34ノード・11エッジ | 33ノード・11エッジ | 約2.5秒 |
+| `chatbot` | 要再確認（`pnpm-lock.yaml` 対応前は34ノード・11エッジ） | 47ノード・40エッジ | 約2.5秒 |
 | `pipelines` | 両方で16ノード・0エッジ | 13ノード・0エッジ | 約0.6秒 |
 | `rag` | 両方で20ノード・15エッジ | 20ノード・15エッジ | 約3.6秒 |
 
-オフライン解析のノード数とエッジ数は、コミット `3f1c0ad` の CLI を Docker を使わず `--no-resolve --no-vulns` で実行した結果です。会場でオフラインの HTML を見せる場合は、この列の数値を使います。
+オフライン解析のノード数とエッジ数は、`pnpm-lock.yaml` 対応後の CLI を Docker を使わず `--no-resolve --no-vulns` で実行した結果です。`chatbot` は `pnpm-lock.yaml` からパッケージ785件と、その依存関係を読み取ります。会場でオフラインの HTML を見せる場合は、この列の数値を使います。
 
 オフラインの時間は解析処理のみで、コンテナの起動時間は含みません。公開版と Docker 版の RAG 解析は外部照会込みで約51〜57秒だったため、短い実演ではオフラインでの再解析か事前生成済みの HTML を使います。3件ともオフラインで2回実行し、コンポーネント・関係・検出シグナルが一致しました。

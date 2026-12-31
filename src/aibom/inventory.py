@@ -103,6 +103,13 @@ class ScanStats(BaseModel):
         description="Every file read; kept in memory to tell a moved file from an edited one.",
     )
     vuln_lookup: VulnLookup = Field(default_factory=VulnLookup)
+    lockfiles_unparsed: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Lockfiles present in the repository in a format the scanner does not parse "
+            "(repo-relative), e.g. pnpm-lock.yaml. Their packages are not inventoried."
+        ),
+    )
 
 
 class Inventory(BaseModel):
@@ -205,7 +212,7 @@ class Inventory(BaseModel):
 #: and hash-pinned requirements pin versions but do not say who needs whom.
 GRAPH_LOCKFILES = frozenset({
     "package-lock.json", "poetry.lock", "uv.lock", "cargo.lock", "composer.lock",
-    "gemfile.lock",
+    "gemfile.lock", "pnpm-lock.yaml", "yarn.lock",
 })
 
 
