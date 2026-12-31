@@ -130,6 +130,9 @@ _AI_GO = {
     "github.com/ollama/ollama",
     "github.com/mark3labs/mcp-go",
     "github.com/cohere-ai/cohere-go",
+    # Go counterparts of entries on the PyPI and npm lists (mistralai, tokenizers).
+    "github.com/gage-technologies/mistral-go",
+    "github.com/cohere-ai/tokenizer",
 }
 _AI_GO_PREFIXES = ("github.com/tmc/langchaingo/", "github.com/modelcontextprotocol/")
 
