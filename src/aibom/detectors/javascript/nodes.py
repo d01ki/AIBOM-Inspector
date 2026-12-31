@@ -144,6 +144,8 @@ class VarDecl(Node):
     kind: str = "const"
     properties: list[str] = field(default_factory=list)
     exported: bool = False
+    #: ``options.system`` for the ``system`` of ``const { system } = options``
+    member: MemberExpr | None = None
 
 
 @dataclass
@@ -171,11 +173,23 @@ class ReturnStmt(Node):
 @dataclass
 class ExpressionStmt(Node):
     expression: Node = field(default_factory=Node)
+    #: 'throw' | 'break' | 'continue' when the statement leaves its block
+    jump: str = ""
 
 
 @dataclass
 class Block(Node):
+    """A statement list.
+
+    ``kind`` is the keyword that controls it ('if', 'elif', 'else', 'for',
+    'while', 'do', 'switch', 'try', 'catch', 'finally', 'with'), 'block' for
+    bare braces, or '' for a declaration list that is not a block at all.
+    """
+
     body: list[Node] = field(default_factory=list)
+    kind: str = ""
+    #: how many leading ``body`` nodes come from the ``(...)`` header
+    header: int = 0
 
 
 @dataclass

@@ -12,7 +12,8 @@ evaluates the deterministic risk rules and score. It reads the scanned code but
 ## Entry points
 
 - CLI: `aibom scan <path|url> [-o inv.json] [--fail-on SEV] [--min-confidence F]
-  [--disable-detector ID] [--ignore-rule RULE] [--no-config]`; with no target on
+  [--disable-detector ID] [--ignore-rule RULE] [--fail-on-incomplete]
+  [--no-config]`; with no target on
   a TTY it shows a guided menu.
 - API: `POST /api/scan` (via the cloner), `POST /api/demo`.
 - Library: `aibom.service.run_scan(path, ...)`.
@@ -32,7 +33,9 @@ Nothing upstream. Every other feature consumes its `ScanResult`.
 - Python and TS fixtures produce models, prompts, agents, tools, and services,
   each with `file:line` evidence.
 - An untrusted source that reaches a system prompt produces an exposure path.
-  A bound tool that reaches an operation produces an impact path.
+  A bound tool that reaches an operation produces an impact path when untrusted
+  text gets to its agent: in the instructions (AIBOM-IMPACT-001), as a remote
+  user's message (002), or as external content (003).
 - `aibom.toml` / `[tool.aibom]` in a *local* target supplies defaults, and
   explicit flags override them.
 
@@ -40,13 +43,15 @@ Nothing upstream. Every other feature consumes its `ScanResult`.
 
 - Missing target: exit 2 with `error: target does not exist`.
 - A file that fails to parse falls back to the legacy regex detector and is
-  counted in `stats.parse_errors`.
+  counted in `stats.parse_errors`. The CLI, the HTML report and the API name
+  it, and `--fail-on-incomplete` exits 1 for a production file.
 - A URL target never contributes config, so a scanned third-party repo
   cannot silence its own findings.
 
 ## Boundaries
 
-- Files over the size cap are skipped. Ignored directories (`node_modules`,
+- Files over the size cap are skipped and listed in `stats.skipped_files`.
+  Ignored directories (`node_modules`,
   `.venv`, …) are not walked.
 - `--min-confidence 1.0` drops nearly everything, along with the dangling
   edges.
@@ -75,6 +80,9 @@ Command lines, exit codes, stdout and stderr logs, and `inv.json`.
 
 - Precision regressions show up in `tests/test_precision.py` and
   `tests/test_corpus_regressions.py` before anywhere else.
+- `tests/test_silent_misses.py` holds programs that used to be reported clean
+  because the scanner had not understood them, each with a negative twin. Add
+  the next one there.
 - Reachability is bounded. `unknown` does not mean unreachable.
 
 ```json verify
@@ -129,7 +137,10 @@ Command lines, exit codes, stdout and stderr logs, and `inv.json`.
     "tests/test_provenance.py",
     "tests/test_analysis_scope.py",
     "tests/test_precision.py",
-    "tests/test_corpus_regressions.py"
+    "tests/test_corpus_regressions.py",
+    "tests/test_silent_misses.py",
+    "tests/test_injection_paths.py",
+    "tests/test_sdk_tools.py"
   ],
   "smoke": [
     {

@@ -89,6 +89,19 @@ class ScanStats(BaseModel):
         default_factory=list,
         description="Files that required a legacy fallback because structured parsing failed.",
     )
+    unparsed_files: list[str] = Field(
+        default_factory=list,
+        description="Source files with no syntax tree: no data-flow path was looked for in them.",
+    )
+    skipped_files: list[str] = Field(
+        default_factory=list,
+        description="Files not read at all (over the size limit, or unreadable).",
+    )
+    files_read: list[str] = Field(
+        default_factory=list,
+        exclude=True,
+        description="Every file read; kept in memory to tell a moved file from an edited one.",
+    )
     vuln_lookup: VulnLookup = Field(default_factory=VulnLookup)
 
 

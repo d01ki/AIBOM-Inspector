@@ -12,18 +12,29 @@ never retains prompt text or tool argument values.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
 from aibom.detectors.base import ScanContext
 from aibom.detectors.flow import (
+    EXTERNAL_CONTENT,
+    EXTERNAL_FETCH,
+    FIXED_HOST,
+    SDK_COMPUTER,
+    SDK_PATCH,
+    SDK_SHELL,
     FlowTrace,
     SourceRef,
     Span,
+    binding_evidence,
+    call_site,
     capability_evidence,
     combine_traces,
     content_hash,
     flow_step,
+    ingestion_evidence,
+    sdk_capability,
     sink_evidence,
     source_evidence,
 )
@@ -55,6 +66,7 @@ from aibom.detectors.project import (
     ProjectIndex,
     js_returns,
 )
+from aibom.detectors.reaching import ASSIGN, AUGMENT, WRITE, Definition
 from aibom.detectors.result import Detection
 from aibom.models.analysis import (
     ConfidenceFactors,
@@ -63,7 +75,7 @@ from aibom.models.analysis import (
     UsageState,
     ValueResolution,
 )
-from aibom.models.entities import Prompt, ToolCapability
+from aibom.models.entities import Prompt, ToolCapability, ToolIngestion
 from aibom.models.evidence import Evidence
 
 _MAX_DEPTH = 20
@@ -103,6 +115,27 @@ _UNTRUSTED_ENTRYPOINTS = {
 
 _PRIVILEGED_ROLES = {"system", "developer"}
 
+#: SDK tools that put text from the open web in front of the model.
+_WEB_TOOLS = re.compile(
+    r"^(@ai-sdk/.+\.tools\.(webSearch|webFetch|googleSearch|urlContext)\w*"
+    r"|@openai/agents(-openai)?\.webSearchTool)$"
+)
+#: SDK tools that act on this host by themselves.
+_SDK_TOOLS = {
+    f"{package}.{name}": action
+    for package in ("@openai/agents", "@openai/agents-core")
+    for name, action in (
+        ("shellTool", SDK_SHELL),
+        ("computerTool", SDK_COMPUTER),
+        ("applyPatchTool", SDK_PATCH),
+    )
+}
+_FETCH_CALLS = frozenset(
+    {"fetch", "axios", "axios.get", "axios.request", "got", "got.get", "ky", "ky.get"}
+)
+#: Parts of a response that say how the request went, not what the page says.
+_RESPONSE_STATUS = frozenset({"status", "statusText", "ok", "url", "redirected", "length"})
+
 
 def _span(node: Node) -> Span:
     """Reduce a JS/TS node to the language-agnostic position the analysis uses."""
@@ -123,6 +156,21 @@ class BoundTool:
     execute: FunctionNode
     #: module defining the executor (differs from the agent's for imported tools)
     module: JsModule
+    #: a person must approve every call
+    approval_required: bool = False
+
+
+@dataclass(frozen=True)
+class _AgentBinding:
+    """The tools and model behind one sink call, and where they are bound."""
+
+    model_refs: list[str]
+    tool_refs: list[str]
+    capabilities: list[ToolCapability]
+    ingestions: list[ToolIngestion]
+    site: str
+    #: constructor locations, when the sink call is not the constructor itself
+    evidence: list[Evidence]
 
 
 class PromptFlowJavaScriptDetector:
@@ -145,21 +193,9 @@ class PromptFlowJavaScriptDetector:
             if provider is None:
                 continue
             options = _options_object(module, call)
-            model_refs = _model_refs(module, options)
-            tools = _bound_tools(context.project, module, options)
-            capabilities = _tool_capabilities(tools, self.detector_id, context.project)
+            binding = _agent_binding(module, call, options, self.detector_id, context.project)
             for prompt_input in _prompt_inputs(module, call, provider, options):
-                yield Detection(
-                    self._entity(
-                        context,
-                        module,
-                        call,
-                        prompt_input,
-                        model_refs,
-                        [tool.name for tool in tools],
-                        capabilities,
-                    )
-                )
+                yield Detection(self._entity(context, module, call, prompt_input, binding))
 
     def _entity(
         self,
@@ -167,13 +203,11 @@ class PromptFlowJavaScriptDetector:
         module: JsModule,
         call: CallExpr,
         prompt_input: PromptInput,
-        model_refs: list[str],
-        tool_refs: list[str],
-        capabilities: list[ToolCapability],
+        binding: _AgentBinding,
     ) -> Prompt:
         expression = prompt_input.expression
         trace = _FlowTracer(module, context.project).trace(expression)
-        static_value = _static_value(module, expression)
+        static_value = _static_value(module, expression, exact=True)
         reachable, reachability_path = _reachability(module, call, context.project)
 
         hashed = (
@@ -191,6 +225,7 @@ class PromptFlowJavaScriptDetector:
             source_evidence(context.relative_path, item, self.detector_id)
             for item in trace.sources
         )
+        evidence.extend(item.model_copy() for item in binding.evidence)
         sink_step = flow_step(
             context.relative_path, _span(call), prompt_input.sink_kind, "prompt_sink"
         )
@@ -203,9 +238,11 @@ class PromptFlowJavaScriptDetector:
             sink_kind=prompt_input.sink_kind,
             trust_boundary=source.trust_boundary if source else None,
             user_controlled=trace.user_controlled,
-            model_refs=model_refs,
-            tool_refs=tool_refs,
-            capabilities=[item.model_copy(deep=True) for item in capabilities],
+            model_refs=list(binding.model_refs),
+            tool_refs=list(binding.tool_refs),
+            capabilities=[item.model_copy(deep=True) for item in binding.capabilities],
+            ingestions=[item.model_copy(deep=True) for item in binding.ingestions],
+            agent_site=binding.site,
             data_flow_path=[*trace.steps, sink_step],
             source_evidence=evidence,
             detector_ids=[self.detector_id],
@@ -251,6 +288,8 @@ def _provider_for_call(
         and local.rsplit(".", 1)[-1] in {"Agent", "RealtimeAgent"}
     ):
         return "openai-agents"
+    if _is_agent_run(module, call):
+        return "openai-agents"
     imported = _imported_client_provider(project, module, call.callee)
     if imported == "openai" and qualified.endswith(_OPENAI_SUFFIXES):
         return "openai"
@@ -267,6 +306,27 @@ def _provider_for_call(
     if module.has_import(*_ANTHROPIC_MODULES) and qualified.endswith(_ANTHROPIC_SUFFIXES):
         return "anthropic"
     return None
+
+
+def _is_agent_run(module: JsModule, call: CallExpr) -> bool:
+    """``run(agent, input)`` or ``new Runner().run(agent, input)``."""
+    if call.is_new:
+        return False
+    if module.qualified_name(call.callee) == "@openai/agents.run":
+        return True
+    callee = call.callee
+    if not (
+        isinstance(callee, MemberExpr)
+        and isinstance(callee.prop, Identifier)
+        and callee.prop.name == "run"
+    ):
+        return False
+    runner = _resolve(module, callee.obj)
+    return (
+        isinstance(runner, CallExpr)
+        and runner.is_new
+        and module.qualified_name(runner.callee) == "@openai/agents.Runner"
+    )
 
 
 def _imported_client_provider(
@@ -309,9 +369,17 @@ def _prompt_inputs(
     provider: str,
     options: ObjectExpr | None,
 ) -> list[PromptInput]:
+    rel = module.relative_path
+    if _is_agent_run(module, call):
+        if len(call.args) < 2:
+            return []
+        message = call.args[1]
+        sink = "openai.agents.run.input"
+        if _message_arrays(module, message, set(), 0):
+            return _split_messages(module, message, sink)
+        return [PromptInput(message, "user", f"user-prompt@{rel}:{message.line}", sink)]
     if options is None:
         return []
-    rel = module.relative_path
     found: list[PromptInput] = []
 
     def add(node: Node | None, kind: str, sink: str, *, suffix: str = "") -> None:
@@ -382,8 +450,8 @@ def _split_messages(
     module: JsModule, expression: Node | None, sink_prefix: str
 ) -> list[PromptInput]:
     """Separate a messages array into role-specific prompt inputs."""
-    array = _resolve(module, expression) if expression is not None else None
-    if not isinstance(array, ArrayExpr):
+    arrays = _message_arrays(module, expression, set(), 0) if expression is not None else []
+    if not arrays:
         if expression is None:
             return []
         return [
@@ -395,7 +463,7 @@ def _split_messages(
             )
         ]
     found: list[PromptInput] = []
-    for index, element in enumerate(array.elements):
+    for index, element in enumerate(item for array in arrays for item in array.elements):
         item = _resolve(module, element)
         if not isinstance(item, ObjectExpr):
             continue
@@ -419,6 +487,27 @@ def _split_messages(
                 f"{sink_prefix}.{kind}.content",
             )
         )
+    return found
+
+
+def _message_arrays(
+    module: JsModule, node: Node, seen: set[Definition], depth: int
+) -> list[ArrayExpr]:
+    """Every literal array the expression can be, or can be built from."""
+    if depth > _MAX_DEPTH:
+        return []
+    if isinstance(node, ArrayExpr):
+        return [node]
+    if isinstance(node, AwaitExpr):
+        return _message_arrays(module, node.argument, seen, depth + 1)
+    if not isinstance(node, Identifier):
+        return []
+    found: list[ArrayExpr] = []
+    for definition in module.reaching(node.name, node).definitions:
+        if definition in seen or definition.kind not in {ASSIGN, AUGMENT}:
+            continue
+        seen.add(definition)
+        found.extend(_message_arrays(module, definition.value, seen, depth + 1))
     return found
 
 
@@ -464,6 +553,64 @@ def _plausible_model_name(value: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _agent_binding(
+    module: JsModule,
+    call: CallExpr,
+    options: ObjectExpr | None,
+    detector_id: str,
+    project: ProjectIndex | None,
+) -> _AgentBinding:
+    """Tools bound where the prompt is sent, or by the agent it is sent to."""
+    owner, constructor = module, call
+    evidence: list[Evidence] = []
+    if _is_agent_run(module, call):
+        options = None
+        target = call.args[0] if call.args else None
+        agent_module, agent = _built_agent(project, module, target)
+        if (
+            isinstance(agent, CallExpr)
+            and agent.is_new
+            and _provider_for_call(agent_module, agent, project) == "openai-agents"
+        ):
+            owner, constructor = agent_module, agent
+            options = _options_object(owner, agent)
+            evidence.append(binding_evidence(owner.relative_path, _span(agent), detector_id))
+    tools = _bound_tools(project, owner, options)
+    sdk_tools = _sdk_capabilities(owner, options, detector_id, project)
+    return _AgentBinding(
+        model_refs=_model_refs(owner, options),
+        tool_refs=list(
+            dict.fromkeys(
+                [*(tool.name for tool in tools), *(item.tool_name for item in sdk_tools)]
+            )
+        ),
+        capabilities=[*_tool_capabilities(tools, detector_id, project), *sdk_tools],
+        ingestions=_ingestions(owner, options, tools, detector_id, project),
+        site=call_site(owner.relative_path, _span(constructor)),
+        evidence=evidence,
+    )
+
+
+def _built_agent(
+    project: ProjectIndex | None, module: JsModule, node: Node | None
+) -> tuple[JsModule, Node | None]:
+    """The agent an expression stands for, also when a function builds it.
+
+    ``run(createShellAgent(), input)`` is followed into the function when that
+    returns one thing; with several returns the agent is not known.
+    """
+    owner, resolved = _resolve_anywhere(project, module, node)
+    for _ in range(_MAX_HELPER_DEPTH):
+        if project is None or not isinstance(resolved, CallExpr) or resolved.is_new:
+            break
+        target = project.js_function(owner, resolved.callee)
+        returns = js_returns(target[1].node) if target is not None else []
+        if target is None or len(returns) != 1:
+            break
+        owner, resolved = _resolve_anywhere(project, target[0], returns[0])
+    return owner, resolved
+
+
 def _bound_tools(
     project: ProjectIndex | None, module: JsModule, options: ObjectExpr | None
 ) -> list[BoundTool]:
@@ -477,25 +624,265 @@ def _bound_tools(
     """
     if options is None:
         return []
-    owner, node = _resolve_anywhere(project, module, _prop(options, "tools"))
     found: list[BoundTool] = []
-    if isinstance(node, ObjectExpr):
-        for prop in node.properties:
-            if prop.key is None:
-                continue
-            located = _tool_executor(project, owner, prop.value)
-            if located is not None:
-                found.append(BoundTool(name=prop.key, execute=located[1], module=located[0]))
-    elif isinstance(node, ArrayExpr):
-        for element in node.elements:
-            located = _tool_executor(project, owner, element)
-            if located is None:
-                continue
-            name = _tool_name(project, owner, element) or (
-                element.name if isinstance(element, Identifier) else "tool"
+    approvals = _prop(options, "toolApproval")
+    for owner, name, node in _tool_items(project, module, options):
+        located = _tool_executor(project, owner, node)
+        if located is None:
+            continue
+        found.append(
+            BoundTool(
+                name=name,
+                execute=located[1],
+                module=located[0],
+                approval_required=_approval_required(project, owner, node)
+                or _call_approval(project, module, approvals, name),
             )
-            found.append(BoundTool(name=name, execute=located[1], module=located[0]))
+        )
     return found
+
+
+def _tool_items(
+    project: ProjectIndex | None, module: JsModule, options: ObjectExpr | None
+) -> list[tuple[JsModule, str, Node]]:
+    """Each entry of ``tools``: the module it is written in, its name, its value."""
+    owner, node = _resolve_anywhere(project, module, _prop(options, "tools"))
+    if isinstance(node, ObjectExpr):
+        return [(owner, prop.key, prop.value) for prop in node.properties if prop.key is not None]
+    if isinstance(node, ArrayExpr):
+        return [
+            (
+                owner,
+                _tool_name(project, owner, element)
+                or (element.name if isinstance(element, Identifier) else "tool"),
+                element,
+            )
+            for element in node.elements
+        ]
+    return []
+
+
+def _sdk_capabilities(
+    module: JsModule,
+    options: ObjectExpr | None,
+    detector_id: str,
+    project: ProjectIndex | None,
+) -> list[ToolCapability]:
+    """What the SDK's own shell, computer and patch tools in ``tools: [...]`` can do."""
+    found: list[ToolCapability] = []
+    for item_owner, _, node in _tool_items(project, module, options):
+        definition = _tool_definition(project, item_owner, node)
+        if definition is None:
+            continue
+        owner, call = definition
+        qualified = owner.qualified_name(call.callee) or ""
+        action = _SDK_TOOLS.get(qualified)
+        if action is None:
+            continue
+        settings = _options_object(owner, call)
+        # Only the local mode takes a shell; a container at OpenAI has none, and
+        # settings that cannot be read support no claim.
+        if action is SDK_SHELL and _prop(settings, "shell") is None:
+            continue
+        found.append(
+            sdk_capability(
+                owner.relative_path,
+                _span(call),
+                detector_id,
+                tool_name=qualified.rsplit(".", 1)[-1],
+                operation=qualified,
+                action=action,
+                approval_required=(
+                    settings is not None
+                    and _static_value(owner, _prop(settings, "needsApproval"), exact=True) is True
+                    # The callback may answer in place of a person, also one
+                    # that a spread brings in.
+                    and _prop(settings, "onApproval") is None
+                    and all(prop.key is not None for prop in settings.properties)
+                ),
+            )
+        )
+    return found
+
+
+def _approval_required(project: ProjectIndex | None, module: JsModule, node: Node) -> bool:
+    """``tool({ needsApproval: true })``; a function may still say no."""
+    definition = _tool_definition(project, module, node)
+    if definition is None:
+        return False
+    owner, call = definition
+    for argument in call.args:
+        options_owner, options = _resolve_anywhere(project, owner, argument)
+        if isinstance(options, ObjectExpr):
+            value = _prop(options, "needsApproval")
+            return _static_value(options_owner, value, exact=True) is True
+    return False
+
+
+def _call_approval(
+    project: ProjectIndex | None, module: JsModule, approvals: Node | None, name: str
+) -> bool:
+    """``toolApproval: { name: "user-approval" }`` on the call that binds the tool."""
+    owner, resolved = _resolve_anywhere(project, module, approvals)
+    if not isinstance(resolved, ObjectExpr):
+        return False
+    return _static_value(owner, _prop(resolved, name), exact=True) == "user-approval"
+
+
+def _ingestions(
+    module: JsModule,
+    options: ObjectExpr | None,
+    tools: list[BoundTool],
+    detector_id: str,
+    project: ProjectIndex | None,
+) -> list[ToolIngestion]:
+    """Bound tools that return a page the model chose, or search the web."""
+    found: list[ToolIngestion] = []
+
+    def add(owner: JsModule, node: CallExpr, name: str, kind: str) -> None:
+        operation = owner.qualified_name(node.callee) or name
+        found.append(
+            ToolIngestion(
+                tool_name=name,
+                kind=kind,
+                operation=operation,
+                source_evidence=[
+                    ingestion_evidence(
+                        owner.relative_path,
+                        _span(node),
+                        detector_id,
+                        tool_name=name,
+                        kind=kind,
+                        operation=operation,
+                    )
+                ],
+            )
+        )
+
+    for item_owner, name, node in _tool_items(project, module, options):
+        owner, resolved = _resolve_anywhere(project, item_owner, node)
+        if isinstance(resolved, CallExpr) and _WEB_TOOLS.match(
+            owner.qualified_name(resolved.callee) or ""
+        ):
+            add(owner, resolved, name, "web_search")
+    for tool in tools:
+        page = _returned_page(
+            tool.module, tool.execute, _executor_parameters(tool.execute), project, 0
+        )
+        if page is not None:
+            add(*page, tool.name, "web_page")
+    return found
+
+
+def _returned_page(
+    module: JsModule,
+    function: FunctionNode,
+    parameters: set[str],
+    project: ProjectIndex | None,
+    depth: int,
+) -> tuple[JsModule, CallExpr] | None:
+    """The fetch whose page ``function`` returns, when a parameter picks the host."""
+    if depth >= _MAX_HELPER_DEPTH:
+        return None
+    stack: list[Node] = list(js_returns(function))
+    seen: set[Definition] = set()
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Identifier):
+            for definition in module.reaching(node.name, node).definitions:
+                if definition.value is not None and definition not in seen:
+                    seen.add(definition)
+                    stack.append(definition.value)
+            continue
+        if isinstance(node, MemberExpr):
+            status = isinstance(node.prop, Identifier) and node.prop.name in _RESPONSE_STATUS
+            if node.computed or not status:
+                stack.append(node.obj)
+            continue
+        if isinstance(node, ConditionalExpr):
+            stack.extend((node.consequent, node.alternate))
+            continue
+        if isinstance(node, BinaryExpr) and node.op not in {"+", "||", "&&", "??"}:
+            continue
+        if isinstance(node, CallExpr):
+            if (module.local_name(node.callee) or "") in _VALUE_CALLS:
+                continue
+            if _is_fetch(module, node):
+                host = _host_expression(module, _fetched_url(module, node))
+                if host is not None and any(
+                    _expression_uses_parameter(module, host, name, set(), 0)
+                    for name in parameters
+                ):
+                    return module, node
+                continue
+            helper = project.js_function(module, node.callee) if project is not None else None
+            if helper is not None:
+                helper_module, info = helper
+                passed = {
+                    param.name
+                    for param in info.params
+                    if param.name
+                    and (argument := _argument_for(node, param)) is not None
+                    and any(
+                        _expression_uses_parameter(module, argument, own, set(), 0)
+                        for own in parameters
+                    )
+                }
+                page = _returned_page(helper_module, info.node, passed, project, depth + 1)
+                if page is not None:
+                    return page
+        stack.extend(children(node))
+    return None
+
+
+def _is_fetch(module: JsModule, call: CallExpr) -> bool:
+    return not call.is_new and (module.qualified_name(call.callee) or "") in _FETCH_CALLS
+
+
+def _fetched_url(module: JsModule, call: CallExpr) -> Node | None:
+    if not call.args:
+        return None
+    options = _resolve(module, call.args[0])
+    return _prop(options, "url") if isinstance(options, ObjectExpr) else call.args[0]
+
+
+def _host_expression(module: JsModule, url: Node | None) -> Node | None:
+    """The part of a URL expression that decides its host; None when it is fixed."""
+    text = ""
+    for piece in _url_pieces(module, url, 0) if url is not None else ():
+        if not isinstance(piece, str):
+            return piece
+        text += piece
+        if FIXED_HOST.match(text):
+            return None
+    return None
+
+
+def _url_pieces(module: JsModule, node: Node, depth: int) -> list[str | Node]:
+    """The URL expression from left to right, as constant text and other values."""
+    if depth > _MAX_DEPTH:
+        return [node]
+    if isinstance(node, Literal):
+        return [str(node.value)]
+    if isinstance(node, TemplateLiteral):
+        found: list[str | Node] = []
+        for index, text in enumerate(node.quasis):
+            found.append(text)
+            if index < len(node.expressions):
+                found.extend(_url_pieces(module, node.expressions[index], depth + 1))
+        return found
+    if isinstance(node, BinaryExpr) and node.op == "+":
+        return [
+            *_url_pieces(module, node.left, depth + 1),
+            *_url_pieces(module, node.right, depth + 1),
+        ]
+    if isinstance(node, Identifier):
+        reaching = module.reaching(node.name, node)
+        if len(reaching.definitions) == 1 and not reaching.entry:
+            [definition] = reaching.definitions
+            if definition.kind == ASSIGN and definition.value is not None:
+                return _url_pieces(module, definition.value, depth + 1)
+    return [node]
 
 
 def _tool_definition(
@@ -574,11 +961,12 @@ def _tool_capabilities(
         if not parameters:
             continue
         controlled = {parameter: {parameter} for parameter in parameters}
-        found.extend(
-            _capabilities_in(
-                tool, tool.module, tool.execute, controlled, detector_id, project, [], set()
-            )
+        capabilities = _capabilities_in(
+            tool, tool.module, tool.execute, controlled, detector_id, project, [], set()
         )
+        for capability in capabilities:
+            capability.approval_required = tool.approval_required
+        found.extend(capabilities)
     return found
 
 
@@ -749,6 +1137,8 @@ def _classify_capability(
         return ("command_execution", "execute operating-system commands", "critical")
     if module_part.removeprefix("node:") in _VM_MODULES and function in _VM_FUNCTIONS:
         return ("command_execution", "evaluate attacker-supplied code", "critical")
+    if module_part == "Bun" and function in {"spawn", "spawnSync"}:
+        return ("command_execution", "execute operating-system commands", "critical")
     if not module_part and function in {"eval", "Function"}:
         return ("command_execution", "evaluate attacker-supplied code", "critical")
     if module_part in _FS_MODULES and function in _FS_DELETE_FUNCTIONS:
@@ -790,7 +1180,7 @@ def _call_uses_parameter(
     module: JsModule,
     call: CallExpr,
     parameter: str,
-    seen: set[tuple[str | None, str]],
+    seen: set[Definition],
     depth: int,
 ) -> bool:
     expressions: list[Node] = list(call.args)
@@ -806,7 +1196,7 @@ def _expression_uses_parameter(
     module: JsModule,
     node: Node,
     parameter: str,
-    seen: set[tuple[str | None, str]],
+    seen: set[Definition],
     depth: int,
 ) -> bool:
     if depth > _MAX_DEPTH:
@@ -814,16 +1204,21 @@ def _expression_uses_parameter(
     if isinstance(node, Identifier):
         if node.name == parameter:
             return True
-        key = (module.scope_for(node), node.name)
-        if key in seen:
-            return False
-        assignment = module.assignment_for(node.name, node)
-        return assignment is not None and _expression_uses_parameter(
-            module, assignment.value, parameter, {*seen, key}, depth + 1
-        )
+        for definition in module.reaching(node.name, node).definitions:
+            if definition.value is None or definition in seen:
+                continue
+            seen.add(definition)
+            if _expression_uses_parameter(module, definition.value, parameter, seen, depth + 1):
+                return True
+        return False
+    # In `config.cmd` the name `cmd` is not the parameter `cmd`.
+    parts = (
+        [node.obj]
+        if isinstance(node, MemberExpr) and not node.computed
+        else children(node)
+    )
     return any(
-        _expression_uses_parameter(module, child, parameter, seen, depth + 1)
-        for child in children(node)
+        _expression_uses_parameter(module, child, parameter, seen, depth + 1) for child in parts
     )
 
 
@@ -865,7 +1260,14 @@ _TRANSPARENT_METHODS = frozenset(
     }
 )
 
-_SeenKey = tuple[str, str | None, str]
+# Calls that compute a value themselves and never return outside text.
+_VALUE_CALLS = frozenset(
+    {"Number", "Boolean", "parseInt", "parseFloat", "Date", "Date.now", "crypto.randomUUID"}
+)
+
+#: One value on the current path: a definition, or a name's entry value, within
+#: one call context.
+_SeenKey = tuple[object, ...]
 
 
 class _FlowTracer:
@@ -892,6 +1294,10 @@ class _FlowTracer:
         self.budget = budget or Budget()
         self.frames = frames
         self.ascent = ascent
+        #: which call this body is being read for; the same line in another
+        #: call is a different value
+        self._context = (module.relative_path, tuple(id(frame.call) for frame in frames))
+        self._traced: dict[Definition, FlowTrace] = {}
 
     def trace(self, node: Node) -> FlowTrace:
         return self._trace(node, set(), 0)
@@ -922,39 +1328,22 @@ class _FlowTracer:
 
         if isinstance(node, Identifier):
             source = self._parameter_source(node)
-            if source is not None:
+            if source is not None and not self.module.reaching(node.name, node).definitions:
                 return self._source(node, *source)
             named = _named_source(node.name)
             if named is not None:
                 return self._source(node, *named)
-            key = (self.module.relative_path, self.module.scope_for(node), node.name)
-            if key in seen:
-                return FlowTrace(None, steps=(self._step(node, node.name, "cycle"),))
-            assignment = self.module.assignment_for(node.name, node)
-            if assignment is None:
-                crossed = self._parameter_flow(node, {*seen, key}, depth)
-                if crossed is None:
-                    crossed = self._import_flow(node, {*seen, key}, depth)
-                if crossed is not None:
-                    return crossed
-                return FlowTrace(
-                    None, steps=(self._step(node, node.name, "unknown_symbol"),)
-                )
-            traced = self._trace(assignment.value, {*seen, key}, depth + 1)
-            return FlowTrace(
-                traced.user_controlled,
-                traced.sources,
-                (
-                    *traced.steps,
-                    self._step(assignment.value, node.name, "variable_reference"),
-                ),
-            )
+            return self._name_flow(node, seen, depth)
 
         if isinstance(node, MemberExpr):
             local = self.module.local_name(node) or ""
             source = _named_source(local) or self._member_parameter_source(node, local)
             if source is not None:
                 return self._source(node, *source)
+            if not node.computed and isinstance(node.prop, Identifier):
+                item = self._property_flow(node.obj, node.prop.name, seen, depth)
+                if item is not None:
+                    return item
             traced = self._trace(node.obj, seen, depth + 1)
             if node.computed:
                 return combine_traces(traced, self._trace(node.prop, seen, depth + 1))
@@ -973,8 +1362,24 @@ class _FlowTracer:
             if isinstance(node.callee, MemberExpr):
                 traces.append(self._trace(node.callee, seen, depth + 1))
             traced = combine_traces(*traces)
+            if _is_fetch(self.module, node):
+                host = _host_expression(self.module, _fetched_url(self.module, node))
+                chosen = (
+                    traced.user_controlled is True
+                    and host is not None
+                    and self._trace(host, seen, depth + 1).user_controlled is True
+                )
+                if chosen:
+                    return _with_step(traced, self._step(node, local, EXTERNAL_FETCH))
+                if traced.user_controlled is not True:
+                    step = self._step(node, local, EXTERNAL_CONTENT)
+                    return FlowTrace(None, steps=(step,))
             if traced.user_controlled is True and not _transparent_call(node, local):
                 return _with_step(traced, self._step(node, local or None, "unresolved_call"))
+            if traced.user_controlled is False and not _constant_call(node, local):
+                # Constant arguments do not make the result constant: the call
+                # may read a page, a file or a database.
+                return FlowTrace(None, steps=(self._step(node, local or None, "opaque_call"),))
             return traced
 
         if isinstance(node, TemplateLiteral):
@@ -1011,6 +1416,151 @@ class _FlowTracer:
             return self._trace(node.value, seen, depth + 1)
 
         return FlowTrace(None, steps=(self._step(node, None, "dynamic_expression"),))
+
+    # -- names --------------------------------------------------------------
+
+    def _name_flow(self, node: Identifier, seen: set[_SeenKey], depth: int) -> FlowTrace:
+        """Trace every value the name can hold here, not only the nearest one."""
+        reaching = self.module.reaching(node.name, node)
+        parts: list[FlowTrace] = []
+        looped = False
+        for definition in reaching.definitions:
+            if definition.value is None:
+                parts.append(FlowTrace(None))
+                continue
+            key = (self._context, definition)
+            if key in seen:
+                # Already being traced on this path: in `p = p + q` inside a
+                # loop, the earlier `p` adds nothing the trace does not have.
+                looped = True
+                self.budget.cycles += 1
+                continue
+            parts.append(self._definition_flow(node.name, definition, {*seen, key}, depth))
+        if reaching.entry:
+            parts.append(self._entry_flow(node, seen, depth))
+        if not parts:
+            operation = "cycle" if looped else "unknown_symbol"
+            return FlowTrace(None, steps=(self._step(node, node.name, operation),))
+        return parts[0] if len(parts) == 1 else combine_traces(*parts)
+
+    def _property_flow(
+        self, node: Node, key: str, seen: set[_SeenKey], depth: int
+    ) -> FlowTrace | None:
+        """``options.system`` when ``options`` is a literal object, here or at the call.
+
+        In ``ask({ system: POLICY, message: input })`` only ``message`` is the
+        input.  None when the property cannot be singled out (a spread, a write,
+        an object built elsewhere); the whole object then counts.
+        """
+        if depth > _MAX_DEPTH or not self.budget.spend():
+            return None
+        if isinstance(node, AwaitExpr):
+            return self._property_flow(node.argument, key, seen, depth + 1)
+        if isinstance(node, ObjectExpr):
+            if any(prop.key is None or prop.computed for prop in node.properties):
+                return None
+            for prop in reversed(node.properties):
+                if prop.key == key:
+                    return self._trace(prop.value, seen, depth + 1)
+            # Not set by this object: neither input nor a known constant.
+            return FlowTrace(None, steps=(self._step(node, key, "unknown_symbol"),))
+        if not isinstance(node, Identifier):
+            return None
+        reaching = self.module.reaching(node.name, node)
+        parts: list[FlowTrace | None] = []
+        for definition in reaching.definitions:
+            mark = (self._context, definition, key)
+            if definition.kind != ASSIGN or definition.value is None or mark in seen:
+                return None
+            traced = self._property_flow(definition.value, key, {*seen, mark}, depth + 1)
+            if traced is not None:
+                step = self._step(definition.value, node.name, "variable_reference")
+                traced = _with_step(traced, step)
+            parts.append(traced)
+        if reaching.entry:
+            parts.append(self._parameter_property_flow(node, key, seen, depth))
+        known = [part for part in parts if part is not None]
+        if not known or len(known) != len(parts):
+            return None
+        return known[0] if len(known) == 1 else combine_traces(*known)
+
+    def _parameter_property_flow(
+        self, node: Identifier, key: str, seen: set[_SeenKey], depth: int
+    ) -> FlowTrace | None:
+        """The property in the argument of every resolved call."""
+        declared = self._declaring_function(node)
+        if declared is None or self._parameter_source(node) is not None:
+            return None
+        function, param = declared
+        if param.properties:
+            return None
+        sites: list[tuple[_FlowTracer, CallExpr]] = []
+        for frame in reversed(self.frames):
+            if (
+                frame.module_path == self.module.relative_path
+                and frame.function == function.qualified_name
+            ):
+                sites = [(frame.caller, frame.call)]
+                break
+        else:
+            if self.project is None or self.ascent >= MAX_CALL_DEPTH:
+                return None
+            callers = self.project.js_callers(self.module, function)
+            if len(callers) > MAX_CALL_SITES:
+                return None
+            sites = [
+                (self._spawn(module, frames=(), ascent=self.ascent + 1), call)
+                for module, call in callers
+            ]
+        found: list[FlowTrace] = []
+        for caller, call in sites:
+            argument = _argument_for(call, param)
+            if argument is None:
+                return None
+            traced = caller._property_flow(argument, key, seen, depth + 1)
+            if traced is None:
+                traced = caller._trace(argument, seen, depth + 1)
+            found.append(
+                _with_step(traced, caller._step(argument, node.name, "call_argument"))
+            )
+        return combine_traces(*found) if found else None
+
+    def _definition_flow(
+        self, name: str, definition: Definition, seen: set[_SeenKey], depth: int
+    ) -> FlowTrace:
+        known = self._traced.get(definition)
+        if known is not None:
+            return known
+        cycles = self.budget.cycles
+        traced = self._trace(definition.value, seen, depth + 1)
+        if definition.kind == WRITE and traced.user_controlled is not False:
+            # Which element is read later is not tracked: neither safe nor proven.
+            traced = FlowTrace(
+                None, steps=(self._step(definition.value, name, "dynamic_expression"),)
+            )
+        traced = _with_step(traced, self._step(definition.value, name, "variable_reference"))
+        # Reusable unless this path cut it short.
+        if self.budget.cycles == cycles and not self.budget.exhausted and not any(
+            step.operation in {"max_depth", "cycle"} for step in traced.steps
+        ):
+            self._traced[definition] = traced
+        return traced
+
+    def _entry_flow(self, node: Identifier, seen: set[_SeenKey], depth: int) -> FlowTrace:
+        """The value the name had before any assignment in this file."""
+        source = self._parameter_source(node)
+        if source is not None:
+            return self._source(node, *source)
+        key = (self._context, self.module.scope_for(node), node.name)
+        if key in seen:
+            self.budget.cycles += 1
+            return FlowTrace(None, steps=(self._step(node, node.name, "cycle"),))
+        crossed = self._parameter_flow(node, {*seen, key}, depth)
+        if crossed is None:
+            crossed = self._import_flow(node, {*seen, key}, depth)
+        if crossed is not None:
+            return crossed
+        return FlowTrace(None, steps=(self._step(node, node.name, "unknown_symbol"),))
 
     # -- interprocedural ----------------------------------------------------
 
@@ -1176,6 +1726,11 @@ def _transparent_call(node: CallExpr, local: str) -> bool:
     )
 
 
+def _constant_call(node: CallExpr, local: str) -> bool:
+    """Whether constant arguments are known to give a harmless result."""
+    return _transparent_call(node, local) or local in _VALUE_CALLS or local.startswith("Math.")
+
+
 def _named_source(name: str) -> tuple[str, str, str, bool | None] | None:
     """Classify a dotted expression that is itself an untrusted origin."""
     lowered = name.lower()
@@ -1300,29 +1855,40 @@ def _resolve_anywhere(
     return module, node
 
 
-def _static_value(module: JsModule, node: Node | None, depth: int = 0) -> object | None:
-    """Return a statically known value, or None when it cannot be proven."""
+def _static_value(
+    module: JsModule, node: Node | None, depth: int = 0, *, exact: bool = False
+) -> object | None:
+    """Return a statically known value, or None when it cannot be proven.
+
+    When several assignments can reach a use, the nearest one is returned; with
+    ``exact`` such a value is unknown.
+    """
     if node is None or depth > _MAX_DEPTH:
         return None
     if isinstance(node, Literal):
         return node.value
     if isinstance(node, Identifier):
+        reaching = module.reaching(node.name, node)
+        if any(item.kind == AUGMENT for item in reaching.definitions):
+            return None
+        if exact and reaching.definitions and reaching.only is None:
+            return None
         assignment = module.assignment_for(node.name, node)
         if assignment is None:
             return None
-        return _static_value(module, assignment.value, depth + 1)
+        return _static_value(module, assignment.value, depth + 1, exact=exact)
     if isinstance(node, TemplateLiteral):
         if node.expressions:
             return None
         return "".join(node.quasis)
     if isinstance(node, BinaryExpr) and node.op == "+":
-        left = _static_value(module, node.left, depth + 1)
-        right = _static_value(module, node.right, depth + 1)
+        left = _static_value(module, node.left, depth + 1, exact=exact)
+        right = _static_value(module, node.right, depth + 1, exact=exact)
         if isinstance(left, str) and isinstance(right, str):
             return left + right
         return None
     if isinstance(node, AwaitExpr):
-        return _static_value(module, node.argument, depth + 1)
+        return _static_value(module, node.argument, depth + 1, exact=exact)
     return None
 
 

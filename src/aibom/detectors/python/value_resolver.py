@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from aibom.detectors.python.parser import PythonModule
+from aibom.detectors.reaching import AUGMENT
 from aibom.models.analysis import ResolutionStep
 
 _MAX_DEPTH = 20
@@ -25,10 +26,17 @@ class ResolvedValue:
 
 
 class ValueResolver:
-    """Resolve literals and simple references without evaluating target code."""
+    """Resolve literals and simple references without evaluating target code.
 
-    def __init__(self, module: PythonModule) -> None:
+    When several assignments can reach a use, the nearest one is returned: it
+    is a real value of the program, which is what an inventory needs.  With
+    ``exact`` such a value is unresolved, for callers that would otherwise
+    state that this *is* the content (a prompt hash).
+    """
+
+    def __init__(self, module: PythonModule, *, exact: bool = False) -> None:
         self.module = module
+        self.exact = exact
 
     def resolve(
         self,
@@ -66,6 +74,12 @@ class ValueResolver:
             reference_key = (self.module.scope_for(node), node.id)
             if reference_key in seen:
                 return self._unresolved(node, "cycle", symbol=node.id)
+            reaching = self.module.reaching(node.id, node)
+            if any(item.kind == AUGMENT and item.local for item in reaching.definitions):
+                # `p = "a"` then `p += b`: neither piece is the value.
+                return self._unresolved(node, "accumulated_value", symbol=node.id)
+            if self.exact and reaching.only is None and reaching.definitions:
+                return self._unresolved(node, "ambiguous_binding", symbol=node.id)
             assignment = self.module.assignment_for(node.id, node)
             if assignment is None:
                 return self._unresolved(node, "unknown_symbol", symbol=node.id)

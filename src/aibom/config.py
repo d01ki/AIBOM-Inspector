@@ -51,6 +51,10 @@ class ScanConfig(BaseModel):
         default=True,
         description="Resolve lockfiles for transitive components and artifact digests.",
     )
+    fail_on_incomplete: bool = Field(
+        default=False,
+        description="Exit non-zero if a production source file could not be analyzed.",
+    )
     # -- SBOM authorship (CISA 2026 minimum elements about the document) -------
     sbom_author: str | None = Field(
         default=None, description="Entity that authors the SBOM data ('SBOM Author')."

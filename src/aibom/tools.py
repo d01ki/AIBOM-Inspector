@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from aibom.exposure import remote_source
 from aibom.inventory import Inventory
 from aibom.models.entities import (
     TOOL_STATES,
@@ -48,16 +49,25 @@ def link_tools(inventory: Inventory) -> None:
             _raise(bound, "bound")
             if prompt.name not in bound.bound_by:
                 bound.bound_by.append(prompt.name)
-            if (
-                prompt.kind in _PRIVILEGED
-                and prompt.user_controlled is True
-                and bound.capabilities
-            ):
+            steered = (
+                prompt.user_controlled is True
+                if prompt.kind in _PRIVILEGED
+                else remote_source(prompt) is not None
+                and any(
+                    item.tool_name == name and not item.approval_required
+                    for item in prompt.capabilities
+                )
+            )
+            if steered and bound.capabilities:
                 _raise(bound, "potentially_reachable")
                 bound.trust_boundary = bound.trust_boundary or prompt.trust_boundary
             if not prompt.source_evidence:
                 continue  # no constructor line to cite: no edge
-            cited = prompt.source_evidence[0]
+            # A run call names its agent; the tools are bound at the constructor.
+            cited = next(
+                (item for item in prompt.source_evidence if item.kind == "binding"),
+                prompt.source_evidence[0],
+            )
             inventory.add_relationship(
                 Relationship(
                     source_id=prompt.id,

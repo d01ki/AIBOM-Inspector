@@ -43,7 +43,9 @@ from aibom.detectors.javascript.nodes import (
     children,
     walk,
 )
+from aibom.detectors.javascript.reaching import JavaScriptReaching
 from aibom.detectors.javascript.tokenizer import Token, tokenize
+from aibom.detectors.reaching import Reaching
 
 _OPEN_BRACKETS = frozenset({"(", "[", "{"})
 _CLOSE_BRACKETS = frozenset({")", "]", "}"})
@@ -118,6 +120,8 @@ class Parser:
         self.tokens = tokens
         self.i = 0
         self.depth = 0
+        #: local name -> property, for the plain entries of the last object pattern
+        self._pattern_keys: dict[str, str] = {}
 
     # -- token helpers --------------------------------------------------
 
@@ -258,7 +262,9 @@ class Parser:
             self._parse_call_member(self._parse_primary())
             return None
         if token.is_punct("{"):
-            return self._parse_block()
+            block = self._parse_block()
+            block.kind = "block"
+            return block
         if token.is_name:
             handler = self._statement_keyword(token.value)
             if handler is not None:
@@ -442,7 +448,9 @@ class Parser:
         self.i += 1
         declarations: list[Node] = []
         while not self.at_end():
+            self._pattern_keys = {}
             names, properties = self._parse_binding_target()
+            keys = self._pattern_keys
             if self.at_punct(":"):
                 self.i += 1
                 self._skip_type(frozenset({"=", ";", ","}))
@@ -459,6 +467,15 @@ class Parser:
                         kind=kind,
                         properties=properties,
                         exported=exported,
+                        member=(
+                            MemberExpr(
+                                obj=init,
+                                prop=Identifier(name=keys[name], **self._position(start)),
+                                **self._position(start),
+                            )
+                            if init is not None and name in keys
+                            else None
+                        ),
                         **self._position(start),
                     )
                 )
@@ -488,9 +505,15 @@ class Parser:
     def _parse_object_pattern(self) -> tuple[list[str], list[str]]:
         names: list[str] = []
         properties: list[str] = []
+        keys: dict[str, str] = {}
+        rest = False
         self.eat_punct("{")
         while not self.at_end() and not self.at_punct("}"):
-            if self.eat_punct(",") or self.eat_punct("..."):
+            if self.eat_punct(","):
+                rest = False
+                continue
+            if self.eat_punct("..."):
+                rest = True
                 continue
             key = self.advance()
             if key is None:
@@ -498,15 +521,24 @@ class Parser:
             if not (key.is_name or key.type in {"string", "number"}):
                 continue
             properties.append(str(key.value))
+            plain = not self.at_punct(":") or not self._at_nested_pattern()
             if self.eat_punct(":"):
                 nested_names, _ = self._parse_binding_target()
-                names.extend(nested_names)
             else:
-                names.append(str(key.value))
+                nested_names = [str(key.value)]
+            names.extend(nested_names)
             if self.eat_punct("="):
+                # A default is a second value the name can have.
                 self._parse_assignment()
+            elif plain and not rest and len(nested_names) == 1:
+                keys[nested_names[0]] = str(key.value)
         self.eat_punct("}")
+        self._pattern_keys = keys
         return names, properties
+
+    def _at_nested_pattern(self) -> bool:
+        following = self.peek(1)
+        return following is not None and (following.is_punct("{") or following.is_punct("["))
 
     def _parse_array_pattern(self) -> tuple[list[str], list[str]]:
         names: list[str] = []
@@ -522,6 +554,7 @@ class Parser:
             if self.eat_punct("="):
                 self._parse_assignment()
         self.eat_punct("]")
+        self._pattern_keys = {}
         return names, []
 
     def _parse_function_declaration(self, *, exported: bool = False) -> Node | None:
@@ -690,7 +723,10 @@ class Parser:
 
     def _parse_control_flow(self, *, exported: bool = False) -> Node:
         start = self.peek()
+        keyword = start.value if start is not None else ""
         self.i += 1
+        if keyword == "for":
+            self.eat_name("await")
         header: list[Node] = []
         if self.at_punct("("):
             header = self._parse_parenthesized_statements()
@@ -701,7 +737,9 @@ class Parser:
             statement = self.parse_statement()
             if statement is not None:
                 body = [statement]
-        return Block(body=[*header, *body], **self._position(start))
+        return Block(
+            body=[*header, *body], kind=keyword, header=len(header), **self._position(start)
+        )
 
     def _parse_parenthesized_statements(self) -> list[Node]:
         """Parse a `(...)` header, tolerating `for (const x of y)` forms."""
@@ -715,11 +753,17 @@ class Parser:
                 if self.at_punct(":"):
                     self.i += 1
                     self._skip_type(frozenset({"=", ";", ")"}))
-                if self.eat_name("of", "in") or self.eat_punct("="):
+                each = self.eat_name("of", "in")
+                if each or self.eat_punct("="):
                     value = self._parse_assignment()
                     for name in names:
                         found.append(
-                            VarDecl(name=name, init=value, kind="const", **self._position(None))
+                            VarDecl(
+                                name=name,
+                                init=value,
+                                kind="of" if each else "let",
+                                **self._position(None),
+                            )
                         )
             elif self.at_punct(";", ","):
                 self.i += 1
@@ -734,22 +778,40 @@ class Parser:
 
     def _parse_bare_block(self, *, exported: bool = False) -> Node | None:
         start = self.peek()
+        keyword = start.value if start is not None else ""
         self.i += 1
         if self.at_punct("("):  # `do ... while (...)`
             self._parse_parenthesized_statements()
         if self.at_punct("{"):
-            return Block(body=self._parse_block().body, **self._position(start))
-        return self.parse_statement()
+            return Block(body=self._parse_block().body, kind=keyword, **self._position(start))
+        chained = keyword == "else" and self.at_name("if")
+        statement = self.parse_statement()
+        if chained and isinstance(statement, Block):
+            statement.kind = "elif"
+            return statement
+        body = [statement] if statement is not None else []
+        return Block(body=body, kind=keyword, **self._position(start))
 
     def _parse_simple_jump(self, *, exported: bool = False) -> Node | None:
         start = self.peek()
+        keyword = start.value if start is not None else ""
         self.i += 1
-        if self.at_punct(";", "}") or self.at_end():
+        jump = keyword if keyword in {"throw", "break", "continue"} else ""
+        # `break` and `continue` end at the line break: the next line is not a
+        # label.
+        token = self.peek()
+        ends = start is not None and token is not None and token.line > start.end_line
+        if self.at_punct(";", "}") or self.at_end() or (jump in {"break", "continue"} and ends):
             self.eat_punct(";")
-            return None
+            if not jump:
+                return None
+            position = self._position(start)
+            return ExpressionStmt(
+                expression=Unknown(label=keyword, **position), jump=jump, **position
+            )
         expression = self._parse_expression()
         self.eat_punct(";")
-        return ExpressionStmt(expression=expression, **self._position(start))
+        return ExpressionStmt(expression=expression, jump=jump, **self._position(start))
 
     def _parse_expression_statement(self) -> Node:
         start = self.peek()
@@ -1323,6 +1385,11 @@ _HTTP_ROUTER_METHODS = frozenset(
     {"get", "post", "put", "patch", "delete", "head", "options", "all", "use"}
 )
 _HTTP_ROUTER_OBJECTS = frozenset({"app", "router", "server", "api", "fastify"})
+# What a router can be made with; the variable it is stored in says nothing.
+_HTTP_ROUTER_FACTORIES = frozenset(
+    {"express", "Router", "Hono", "OpenAPIHono", "fastify", "Fastify", "Koa", "Elysia", "restify"}
+)
+_HTTP_ROUTER_SUFFIXES = ("app", "router", "routes", "server")
 _TOOL_REGISTRARS = frozenset({"tool", "registerTool", "setRequestHandler", "addTool"})
 _LAMBDA_NAMES = frozenset({"handler", "lambdaHandler", "main"})
 
@@ -1346,6 +1413,7 @@ class JsModule:
     reexports: dict[str, tuple[str, str]] = field(default_factory=dict)
     #: specifiers of ``export * from '...'``
     star_exports: list[str] = field(default_factory=list)
+    _reaching: JavaScriptReaching | None = field(default=None, repr=False, compare=False)
 
     def qualified_name(self, node: Node) -> str | None:
         """Return a dotted symbol path, expanding import aliases at the root."""
@@ -1389,8 +1457,18 @@ class JsModule:
         scope = self.scope_for(node)
         return self.functions.get(scope) if scope is not None else None
 
+    def reaching(self, name: str, node: Node) -> Reaching:
+        """Every definition of ``name`` that some execution can see at ``node``.
+
+        Use this to decide what a value *can* be.  ``assignment_for`` only
+        finds the nearest one, which is enough to identify a client object.
+        """
+        if self._reaching is None:
+            self._reaching = JavaScriptReaching(self.program)
+        return self._reaching.lookup(name, node)
+
     def assignment_for(self, name: str, node: Node) -> JsAssignment | None:
-        """Resolve ``name`` to its nearest preceding binding in scope."""
+        """The nearest preceding binding in scope; see :meth:`reaching`."""
         line = node.line
         scope = self.scope_for(node)
         seen: set[str | None] = set()
@@ -1446,11 +1524,46 @@ def _classify_entrypoints(module: JsModule) -> None:
             continue
         for argument in call.args:
             target = argument.argument if isinstance(argument, AwaitExpr) else argument
+            if isinstance(target, Identifier):  # app.post('/x', handler)
+                target = _function_named(module, target) or target
             if not isinstance(target, FunctionNode):
                 continue
             callback = module.functions_by_node.get(id(target))
             if callback is not None and callback.entrypoint_kind is None:
                 callback.entrypoint_kind = kind
+
+
+def _function_named(module: JsModule, node: Identifier) -> FunctionNode | None:
+    """The function of this file that ``node`` names, searching outward."""
+    scope = module.scope_for(node)
+    while True:
+        info = module.functions.get(f"{scope}.{node.name}" if scope else node.name)
+        if info is not None:
+            return info.node
+        if scope is None:
+            return None
+        scope = scope.rsplit(".", 1)[0] if "." in scope else None
+
+
+def _is_router(module: JsModule, call: CallExpr, root: str) -> bool:
+    """Whether ``root`` in ``root.post(...)`` registers request handlers."""
+    if root in _HTTP_ROUTER_OBJECTS:
+        return True
+    path = call.args[0] if call.args else None
+    text = path.value if isinstance(path, Literal) else None
+    if not (isinstance(text, str) and (text.startswith("/") or not text)):
+        return False
+    if root.lower().endswith(_HTTP_ROUTER_SUFFIXES):
+        return True
+    for (_, name), bindings in module.assignments.items():
+        if name != root:
+            continue
+        for binding in bindings:
+            if isinstance(binding.value, CallExpr):
+                made_by = module.local_name(binding.value.callee) or ""
+                if made_by.rsplit(".", 1)[-1] in _HTTP_ROUTER_FACTORIES:
+                    return True
+    return False
 
 
 def _registrar_entrypoint_kind(module: JsModule, call: CallExpr) -> str | None:
@@ -1462,7 +1575,7 @@ def _registrar_entrypoint_kind(module: JsModule, call: CallExpr) -> str | None:
     root = base.split(".")[0]
     if method in _TOOL_REGISTRARS:
         return "mcp_tool"
-    if method in _HTTP_ROUTER_METHODS and root in _HTTP_ROUTER_OBJECTS:
+    if method in _HTTP_ROUTER_METHODS and root and _is_router(module, call, root):
         return "http_route"
     return None
 
@@ -1507,7 +1620,11 @@ class _Indexer:
             return
         if isinstance(node, CallExpr):
             self.module.calls.append(node)
-        elif isinstance(node, AssignExpr) and isinstance(node.target, Identifier):
+        elif (
+            isinstance(node, AssignExpr)
+            and node.op == "="
+            and isinstance(node.target, Identifier)
+        ):
             # `x = req.body.q` after a bare `let x` still binds a traceable value.
             self.module.assignments.setdefault((scope, node.target.name), []).append(
                 JsAssignment(

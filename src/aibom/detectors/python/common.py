@@ -10,6 +10,7 @@ from urllib.parse import urlsplit, urlunsplit
 from aibom.detectors.base import ScanContext
 from aibom.detectors.python.parser import PythonModule
 from aibom.detectors.python.value_resolver import ResolvedValue, ValueResolver
+from aibom.detectors.secrets import PROVIDER_KEY, redact
 from aibom.models.analysis import (
     ConfidenceFactors,
     Reachability,
@@ -21,10 +22,6 @@ from aibom.models.evidence import Evidence
 
 _SENSITIVE_VALUE = re.compile(
     r"(?i)(?:^sk-(?:ant-)?[A-Za-z0-9_-]{12,}$|password|api[_-]?key|secret|bearer\s+)"
-)
-_PROVIDER_KEY = re.compile(r"\b(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9]{16,})\b")
-_SECRET_ARGUMENT = re.compile(
-    r"(?i)((?:api[_-]?key|secret|token|password|access[_-]?key)\s*=\s*['\"])[^'\"]+"
 )
 _URL = re.compile(r"https?://[^'\"\s)]+")
 
@@ -336,7 +333,7 @@ def _reachability_confidence(value: Reachability) -> float:
 
 def _looks_sensitive(value: str) -> bool:
     stripped = value.strip()
-    if _SENSITIVE_VALUE.search(stripped):
+    if _SENSITIVE_VALUE.search(stripped) or PROVIDER_KEY.search(stripped):
         return True
     # Long, whitespace-free opaque values are more likely credentials than
     # provider model IDs. Slashes/dots/hyphens keep normal model names visible.
@@ -344,8 +341,7 @@ def _looks_sensitive(value: str) -> bool:
 
 
 def _redact_evidence_snippet(value: str) -> str:
-    redacted = _PROVIDER_KEY.sub("<redacted>", value)
-    redacted = _SECRET_ARGUMENT.sub(r"\1<redacted>", redacted)
+    redacted = redact(value)
 
     def sanitize_url(match: re.Match[str]) -> str:
         return safe_endpoint(match.group(0)) or "<redacted-url>"

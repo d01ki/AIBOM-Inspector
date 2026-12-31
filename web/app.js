@@ -1239,7 +1239,7 @@ function renderImpactPaths(paths) {
     const models = (path.model_names || []).join(", ") || "unresolved model";
     const tools = (path.tool_names || []).join(", ") || "unresolved tool";
     const consequences = [...new Set((path.capabilities || []).map(item => item.impact))].join("; ");
-    const route = `${path.source_kind} \u2192 privileged instructions \u2192 ${models} \u2192 ${tools}`;
+    const route = `${path.source_kind} \u2192 ${path.route_label || "privileged instructions"} \u2192 ${models} \u2192 ${tools}`;
     const operations = (path.capabilities || []).map(item =>
       `${item.operation}(${(item.controlled_parameters || []).join(", ")})`).join(", ");
     return `<div class="impact-path"><strong>Untrusted input reaches a bound tool \u00b7 ${esc(path.severity)}</strong>`
@@ -1514,9 +1514,10 @@ $("reachFilter").addEventListener("change", filterInventory);
 const EVIDENCE_LABEL = { proven_static: "Proven statically", potential: "Potential",
   unknown: "Unknown" };
 const ROLE_LABEL = { source: "Untrusted input", flow: "Flow", privileged_prompt: "Privileged prompt",
+  prompt: "User message", agent: "Agent",
   model: "Model", tool: "Bound tool", operation: "Operation" };
 const PATH_KINDS = ["impact_path_added", "impact_path_changed", "impact_path_unresolved",
-  "impact_path_removed"];
+  "impact_path_reduced", "impact_path_removed"];
 const COMPARE_BUTTONS = ["compareDemoPy", "compareDemoTs", "compareDemoFix", "compareRun"];
 let compareLanguage = "python";
 let compareNodes = [];
@@ -1660,6 +1661,14 @@ function renderVerdicts(drift, privileges, demo) {
     box.innerHTML = `<p class="verdict-label">ATTACK PATHS (INPUT → TOOL)</p>`
       + `<p class="verdict-value">Changed</p><p class="verdict-note">${added.length} new agent`
       + ` capability path(s), ${proven} proven statically. A static path, not a proven exploit.</p>`;
+  } else if (drift.analysis_incomplete) {
+    const missed = drift.unanalyzed_files || [];
+    box.className = "verdict warn";
+    box.innerHTML = `<p class="verdict-label">ATTACK PATHS (INPUT → TOOL)</p>`
+      + `<p class="verdict-value">Not fully analyzed</p><p class="verdict-note">`
+      + `${missed.length} source file(s) could not be analyzed: `
+      + `${esc(missed.slice(0, 3).join(", "))}${missed.length > 3 ? ", …" : ""}. `
+      + `No new path was found in the rest.</p>`;
   } else {
     box.className = unresolved.length ? "verdict warn" : "verdict ok";
     box.innerHTML = `<p class="verdict-label">ATTACK PATHS (INPUT → TOOL)</p>`

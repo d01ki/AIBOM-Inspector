@@ -75,9 +75,54 @@
   runtime-selected id (a function parameter, `process.env`) is never invented.
 - Drift matches paths by prompt slot (file/role/sink/ordinal), then by a
   semantic key (source kind, sink kind, trust boundary, bound capability
-  signature) that ignores files, lines and function names. Two *different*
-  paths with an identical semantic key, where one is removed and the other
-  added in the same change, are reported as unchanged.
+  signature) that ignores files, lines and function names. The semantic key
+  only matches a sink that moved: its old file lost one and its new file gained
+  one, or the same file serves it from the same route in another order. Two
+  different paths are still read as one when both sinks are in the same file and
+  neither has a known route.
+- A variable is traced through every assignment that can reach its use (both
+  sides of a branch, loops, `+=`, `list.append`, `array.push`). Branch
+  conditions are not evaluated, so a path guarded by a condition that never
+  holds is still reported. Not followed: attributes (`self.prompt = q`), a
+  module variable changed inside a function (`global`, or a closure in JS/TS),
+  and which key of a dictionary was replaced (`config["system"] = q` makes the
+  whole dictionary `unknown`). A property is told apart from its neighbors only
+  in a literal object or dictionary without a spread; otherwise one untrusted
+  property counts for the whole object.
+- The result of a call whose code is not in the project is `unknown` even when
+  its arguments are constants: `load_page("https://…")` may return anything.
+- A file with a Python syntax error, or over 2 MB, has no path analysis. The
+  scan lists such files, `--fail-on-incomplete` turns them into a failure, and
+  `aibom diff` reports a file the baseline could analyze and the candidate
+  cannot as a High change. The JS/TS parser is tolerant and never reports a
+  syntax error, so a badly broken JS/TS file is analyzed in part, silently.
+- An agent is followed from its run call to `Agent(...)` through assignments,
+  imports and factories (in JS/TS, a factory with one `return`). Not followed: an
+  agent passed as a parameter
+  (`def ask(agent, q)`), handoffs, `agent.clone(...)`, agents used
+  as tools, agents stored in attributes or containers, and manual tool loops
+  that pass JSON schemas in `tools=`.
+- For `ShellTool`, `ComputerTool` and `ApplyPatchTool` the code that carries out
+  the action is not judged: an executor that runs in a sandbox, or an editor that
+  asks before it writes, is reported all the same. Not reported: a shell tool
+  whose settings cannot be read, hosted containers and code interpreters (also
+  when they have network access), `SandboxAgent`, and the shell, computer and
+  editor tools of the Vercel AI SDK providers unless their `execute` contains a
+  recognized operation. What a computer tool sees on screen is not counted as
+  external content.
+- An agent without `instructions` whose run call is not found
+  has no `AIBOM-IMPACT-003` path.
+- Approval settings are read from the code. Whether the installed SDK version
+  honors `needsApproval` or `toolApproval` is not checked.
+- Tests are left out of findings: test directories, and `*.test.ts`, `*.spec.ts`,
+  `*_test.py` or `__tests__/` beside the source. In the latter group a string in a
+  provider's key format is still reported (TDR-007); in `tests/` it is not.
+- Hardcoded secrets are recognized by the provider's key format (OpenAI,
+  Anthropic, Hugging Face, Groq, Google, AWS access key ids, GitHub) or by a
+  name ending in `api_key`, `secret`, `token`, `password` or `access_key`. A
+  secret under another name is missed, and so is one in a Python comment. Values
+  with spaces, single words in a mapping, and names of other variables are
+  treated as text.
 - "Component BOM unchanged" means: the same set of non-prompt entities (models,
   packages, services, agents, datasets) with the same names, versions and
   security metadata. Prompts are excluded from that verdict on purpose and are
@@ -90,8 +135,8 @@
   `TOOLS` list), and `tools: {…}` / `tools: [...]` in TypeScript (also an
   imported tool, through barrels, or one level of tool factory) — over a small
   high-confidence operation set per language. Dynamic tool registries, wrapper
-  decorators, policy middleware, runtime approvals, and provider-side
-  guardrails are not modeled.
+  decorators, policy middleware, approvals decided at run time, and
+  provider-side guardrails are not modeled.
 - An impact path proves that model-controlled tool parameters can reach an
   operation; it does not prove that a model will select the tool, that an
   attacker can produce the required arguments, or that runtime exploitation

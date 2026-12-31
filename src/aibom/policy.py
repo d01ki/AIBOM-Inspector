@@ -8,6 +8,7 @@ repository appear vulnerable.
 
 from __future__ import annotations
 
+from aibom.detectors.python.parser import classify_source_context, is_test_beside_source
 from aibom.inventory import Inventory
 from aibom.models.analysis import SourceContext
 from aibom.models.entities import Entity, EntityType, Package
@@ -22,8 +23,36 @@ def entity_in_production_scope(entity: Entity) -> bool:
     )
 
 
+#: Files the path analysis covers, so failing to read one can hide a path.
+_ANALYZED_SUFFIXES = (".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+
+
+def unanalyzed_code(inventory: Inventory) -> list[str]:
+    """Production Python and JS/TS files in which no path was looked for.
+
+    A clean result says nothing about these files.  Generated bundles and
+    large data files are left out: they are not where a fix would be made.
+    """
+    stats = inventory.stats
+    return sorted(
+        file
+        for file in {*stats.unparsed_files, *stats.skipped_files}
+        if file.lower().endswith(_ANALYZED_SUFFIXES)
+        and not file.lower().endswith((".min.js", ".d.ts"))
+        and classify_source_context(file) is SourceContext.PRODUCTION
+    )
+
+
 def signal_in_production_scope(signal: RiskSignal) -> bool:
-    return signal.source_context is SourceContext.PRODUCTION
+    """Production evidence, and a provider's key written into a test beside the code.
+
+    A made-up value is normal in ``client.test.ts``; a string in the exact format
+    of a provider's key is as exposed there as anywhere else.
+    """
+    return signal.source_context is SourceContext.PRODUCTION or any(
+        item.matched_pattern == "provider-key-literal" and is_test_beside_source(item.file)
+        for item in signal.source_evidence
+    )
 
 
 def production_view(inventory: Inventory) -> Inventory:

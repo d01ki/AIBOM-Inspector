@@ -65,8 +65,10 @@ def test_route_to_tool_path_crosses_four_files() -> None:
     assert capability.controlled_parameters == ["command"]
     assert {item.file for item in capability.source_evidence} == {"lib/tools/diagnostics.ts"}
 
-    [path] = build_impact_paths(inventory)
-    assert path.severity.value == "critical"
+    # The route also sends the problem as the user message: a second, weaker path.
+    path, message = build_impact_paths(inventory)
+    assert (path.path_class, path.severity.value) == ("instruction", "critical")
+    assert (message.path_class, message.severity.value) == ("direct_input", "high")
     assert "approved runbooks" not in prompt.model_dump_json()
 
 
@@ -111,7 +113,9 @@ def test_identical_bom_baseline_has_no_privileged_path() -> None:
     assert prompt.capabilities  # the same tool is still bound
     user = [e for e in inventory.entities if isinstance(e, Prompt) and e.kind == "user"]
     assert user and user[0].user_controlled is True  # user role alone is not privileged
-    assert build_impact_paths(inventory) == []
+    # The instructions hold, but a remote user still talks to a shell tool.
+    [path] = build_impact_paths(inventory)
+    assert (path.path_class, path.severity.value) == ("direct_input", "high")
 
 
 def test_unbound_tool_is_not_a_capability(tmp_path: Path) -> None:
@@ -165,7 +169,8 @@ def test_dynamic_import_stays_unresolved(tmp_path: Path) -> None:
     )
     prompt = _system(run_scan(root).inventory)
     assert prompt.user_controlled is not True
-    assert build_impact_paths(run_scan(root).inventory) == []
+    paths = build_impact_paths(run_scan(root).inventory)
+    assert [path.path_class for path in paths] == ["direct_input"]
 
 
 # -- stability ----------------------------------------------------------------

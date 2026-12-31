@@ -25,6 +25,13 @@ from aibom.detectors.python.parser import (
     parse_python,
 )
 from aibom.detectors.registry import DetectorRegistry, default_registry
+from aibom.detectors.secrets import (
+    has_secret_assignment,
+    is_provider_key,
+    is_secret_literal,
+    provider_keys,
+    redact,
+)
 from aibom.inventory import Inventory
 from aibom.models.analysis import ConfidenceFactors, UsageState, ValueResolution
 from aibom.models.entities import (
@@ -241,20 +248,6 @@ _RE_JS_IMPORT = re.compile(
     + r""")['"]"""
 )
 
-# Hardcoded-secret heuristics. A provider key with a recognizable prefix, or an
-# assignment of a secret-ish name to a literal string that is *not* an env
-# lookup / obvious placeholder.
-_RE_PROVIDER_KEY = re.compile(r"""\b(sk-ant-[A-Za-z0-9\-_]{16,}|sk-[A-Za-z0-9]{20,})\b""")
-_RE_SECRET_ASSIGN = re.compile(
-    r"""(?i)\b(?:api[_-]?key|secret|token|password|access[_-]?key)\s*[:=]\s*"""
-    r"""['"]([^'"]{8,})['"]"""
-)
-_RE_SECRET_NAME = re.compile(
-    r"""(?i)^(?:api[_-]?key|secret|token|password|access[_-]?key)$"""
-)
-_RE_ENV_OR_PLACEHOLDER = re.compile(
-    r"""(?i)(os\.environ|getenv|your[_-]|<[^>]+>|\{\{|\$\{|xxx+|changeme|example|placeholder|\.\.\.)"""
-)
 _RE_URL = re.compile(r"https?://[^'\"\s)]+")
 
 # import <-> provider service mapping
@@ -280,6 +273,14 @@ def _assignment_target_names(node: ast.AST) -> list[str]:
             for item in node.elts
             for name in _assignment_target_names(item)
         ]
+    if isinstance(node, ast.Attribute):  # client.api_key = "..."
+        return [node.attr]
+    if (
+        isinstance(node, ast.Subscript)
+        and isinstance(node.slice, ast.Constant)
+        and isinstance(node.slice.value, str)
+    ):
+        return [node.slice.value]  # os.environ["OPENAI_API_KEY"] = "..."
     return []
 
 
@@ -503,11 +504,14 @@ class RepoCollector(Collector):
         try:
             size = path.stat().st_size
             if size > _MAX_FILE_BYTES:
+                inventory.stats.skipped_files.append(rel)
                 return
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
+            inventory.stats.skipped_files.append(rel)
             return
         inventory.stats.files_scanned += 1
+        inventory.stats.files_read.append(rel)
         inventory.stats.bytes_scanned += size
 
         # Notebooks are JSON with the code escaped; unescape quotes so the
@@ -529,6 +533,7 @@ class RepoCollector(Collector):
                 line = getattr(python, "lineno", None)
                 location = f"{rel}:{line}" if line else rel
                 inventory.stats.parse_errors.append(f"{location}: {python}")
+                inventory.stats.unparsed_files.append(rel)
             elif isinstance(python, PythonModule):
                 structured_python = True
                 context = ScanContext(
@@ -553,6 +558,7 @@ class RepoCollector(Collector):
             javascript = self._parsed_module(path, text, rel)
             if isinstance(javascript, Exception):
                 inventory.stats.parse_errors.append(f"{rel}: {javascript}")
+                inventory.stats.unparsed_files.append(rel)
             elif isinstance(javascript, JsModule):
                 context = ScanContext(
                     root=self.root,
@@ -628,11 +634,9 @@ class RepoCollector(Collector):
         if _RE_TRUST_REMOTE.search(line):
             signal("trust_remote_code", "trust_remote_code=True", 0.95)
 
-        if _RE_ENV_OR_PLACEHOLDER.search(line):
-            return  # env lookup / placeholder — not a hardcoded secret
-        if _RE_PROVIDER_KEY.search(line):
+        if provider_keys(line):
             signal("hardcoded_secret", "provider-key-literal", 0.9, "provider API key literal")
-        elif _RE_SECRET_ASSIGN.search(line):
+        elif has_secret_assignment(line):
             signal("hardcoded_secret", "secret-assignment", 0.6, "secret assigned a string literal")
 
     def _scan_python_signals(
@@ -642,6 +646,14 @@ class RepoCollector(Collector):
         rel: str,
     ) -> None:
         """Detect actual Python settings without matching strings that describe them."""
+        reported: set[int] = set()
+
+        def check(name: str, value: ast.AST | None, *, key: bool = False) -> None:
+            if value is None or id(value) in reported:
+                return
+            if self._add_secret_signal(inventory, rel, value, name, key=key):
+                reported.add(id(value))
+
         for node in ast.walk(module.tree):
             if isinstance(node, ast.Call):
                 for keyword in node.keywords:
@@ -660,70 +672,42 @@ class RepoCollector(Collector):
                             0.99,
                         )
                     if keyword.arg is not None:
-                        self._add_secret_assignment_signal(
-                            inventory,
-                            rel,
-                            keyword.value,
-                            keyword.arg,
-                        )
-                continue
-
-            if isinstance(node, ast.Assign):
-                names = [
-                    name
-                    for target in node.targets
-                    for name in _assignment_target_names(target)
-                ]
-                for name in names:
-                    self._add_secret_assignment_signal(
-                        inventory,
-                        rel,
-                        node.value,
-                        name,
-                    )
-                continue
-
-            if isinstance(node, ast.AnnAssign) and node.value is not None:
+                        check(keyword.arg, keyword.value)
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    for name in _assignment_target_names(target):
+                        check(name, node.value)
+            elif isinstance(node, ast.AnnAssign):
                 for name in _assignment_target_names(node.target):
-                    self._add_secret_assignment_signal(
-                        inventory,
-                        rel,
-                        node.value,
-                        name,
-                    )
+                    check(name, node.value)
+            elif isinstance(node, ast.Dict):
+                for item, value in zip(node.keys, node.values, strict=True):
+                    if isinstance(item, ast.Constant) and isinstance(item.value, str):
+                        check(item.value, value, key=True)
+            elif isinstance(node, ast.Constant) and node.lineno not in module.docstring_lines:
+                # A provider key is a secret wherever it is written.  The walk
+                # is breadth-first, so a name for it was tried before.
+                check("", node)
 
-    def _add_secret_assignment_signal(
-        self,
-        inventory: Inventory,
-        rel: str,
-        value_node: ast.AST,
-        name: str,
-    ) -> None:
-        if not isinstance(value_node, ast.Constant) or not isinstance(value_node.value, str):
-            return
-        value = value_node.value.strip()
-        provider_key = _RE_PROVIDER_KEY.fullmatch(value) is not None
-        secret_name = _RE_SECRET_NAME.fullmatch(name) is not None
-        if not provider_key and not (secret_name and len(value) >= 8):
-            return
-        if _RE_ENV_OR_PLACEHOLDER.search(value):
-            return
-        pattern = "provider-key-literal" if provider_key else "secret-assignment"
-        detail = (
-            "provider API key literal"
-            if provider_key
-            else "secret assigned a string literal"
-        )
+    def _add_secret_signal(
+        self, inventory: Inventory, rel: str, node: ast.AST, name: str, *, key: bool
+    ) -> bool:
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+            return False
+        provider_key = is_provider_key(node.value)
+        if not provider_key and not is_secret_literal(name, node.value, key=key):
+            return False
         self._add_python_signal(
             inventory,
             rel,
-            value_node,
+            node,
             "hardcoded_secret",
-            pattern,
-            f"{name} = <redacted>",
+            "provider-key-literal" if provider_key else "secret-assignment",
+            f"{name} = <redacted>" if name else "<redacted>",
             0.98 if provider_key else 0.85,
-            detail,
+            "provider API key literal" if provider_key else "secret assigned a string literal",
         )
+        return True
 
     @staticmethod
     def _add_python_signal(
@@ -1111,11 +1095,7 @@ def _sha(text: str) -> str:
 
 def _redact_secret_literals(text: str) -> str:
     """Remove likely credential values before evidence leaves the scanner."""
-    redacted = _RE_PROVIDER_KEY.sub("<redacted>", text)
-    redacted = _RE_SECRET_ASSIGN.sub(
-        lambda match: match.group(0).replace(match.group(1), "<redacted>"),
-        redacted,
-    )
+    redacted = redact(text)
 
     def sanitize_url(match: re.Match[str]) -> str:
         return _sanitize_endpoint(match.group(0)) or "<redacted-url>"
