@@ -249,6 +249,44 @@ def _injection_checks(page: Any, port: int) -> tuple[dict[str, Any], list[str]]:
     return checks, failures
 
 
+def _revision_checks(page: Any, port: int) -> tuple[dict[str, Any], list[str]]:
+    """Compare cards: clean before, one path after, clean when fixed, and rows tell apart."""
+    rows = """(id) => [...document.querySelectorAll(`#${id} li`)].map(li => li.innerText)"""
+    checks: dict[str, Any] = {}
+    failures: list[str] = []
+
+    def add_message_path(route: Any) -> None:
+        response = route.fetch()
+        body = response.json()
+        paths = body["candidate_paths"]["impact"]
+        # Same severity on purpose: only the route may tell the two rows apart.
+        paths.append({**paths[0], "path_class": "direct_input", "route_label": "user message"})
+        route.fulfill(response=response, json=body)
+
+    def compare(button: str) -> tuple[list[str], list[str]]:
+        with page.expect_response("**/api/diff/demo*"):
+            page.locator(button).click()
+        page.wait_for_selector(f"{button}:not([disabled])", timeout=60_000)
+        return page.evaluate(rows, "baselineCard"), page.evaluate(rows, "candidateCard")
+
+    for button in ("#compareDemoPy", "#compareDemoTs"):
+        page.goto(f"http://127.0.0.1:{port}/#compare")
+        before, after = compare(button)
+        _, fixed = compare("#compareDemoFix")
+        checks[button.lstrip("#")] = {"before": before, "after": after, "fixed": fixed}
+        if before or fixed or len(after) != 1:
+            failures.append(f"{button}: expected 0 -> 1 -> 0 paths, got "
+                            f"{len(before)} -> {len(after)} -> {len(fixed)}")
+    page.route("**/api/diff/demo*", add_message_path)
+    page.goto(f"http://127.0.0.1:{port}/#compare")
+    _, after = compare("#compareDemoTs")
+    page.unroute("**/api/diff/demo*")
+    checks["two_ways_in"] = after
+    if len(after) != 2 or len(set(after)) != 2:
+        failures.append(f"compare: two paths into one tool read the same: {after}")
+    return checks, failures
+
+
 def _graph_checks(page: Any, host: str, legend: str, detail: str) -> dict[str, Any]:
     """Count nodes/edges/arrows in one graph and read the best-connected node's panel."""
     checks: dict[str, Any] = {
@@ -345,6 +383,9 @@ def run_demos(out: Path) -> int:
                 failures += problems
             checks, problems = _dependency_graph_checks(page, port, out)
             report["checks"]["dependency-graph"] = checks
+            failures += problems
+            checks, problems = _revision_checks(page, port)
+            report["checks"]["revisions"] = checks
             failures += problems
             checks, problems = _injection_checks(page, port)
             report["checks"]["injection"] = checks

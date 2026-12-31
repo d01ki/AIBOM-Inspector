@@ -93,6 +93,10 @@ What broke before, and the check that now holds it:
 - The map shrank to an unreadable 351 px on a phone, and tabs scrolled out of
   view. The demos check loads the sample at 403 px and 1280 px and fails on
   page-level sideways scroll, a tab off screen, or a map label under 9 px.
+- Two paths from one source into one tool (instructions and user message) read
+  the same in the Compare cards. Each row now names its way in, and the demos
+  check fails if two such rows match or if a demo's fixed revision still lists
+  a path.
 - Bigger node labels moved the centre of a node group into empty space, so
   clicking the group missed; the check clicks the node's circle.
 - "No edges" looked like "no dependencies". The Dependencies tab renders the

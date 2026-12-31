@@ -1705,7 +1705,8 @@ function renderRevision(card, title, summary, paths) {
   const impact = (paths && paths.impact) || [];
   const unresolved = (paths && paths.unresolved) || [];
   const items = [...impact.map(p => `<li>${sevTag(p.severity)} ${evidenceTag(p.evidence_level)}`
-      + ` ${esc(p.source_kind)} → ${esc(p.tool_names.join(", "))}</li>`),
+      + ` ${esc(p.source_kind)} → ${esc(p.route_label || "privileged instructions")}`
+      + ` → ${esc(p.tool_names.join(", "))}</li>`),
     ...unresolved.map(p => `<li>${evidenceTag("unknown")} ${esc(p.sink_kind)} → `
       + `${esc(p.tool_names.join(", "))}</li>`)];
   const head = summary.headline || {};

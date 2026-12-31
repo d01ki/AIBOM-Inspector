@@ -254,17 +254,22 @@ def test_cross_file_demo_payload_carries_bom_scope_and_graph(
         "operation",
     }
     assert all(node["file"] for node in nodes if node["role"] != "model" or node["file"])
-    # The TypeScript pair also sends the input as the user message, in both revisions.
-    message = ["direct_input"] if language == "typescript" else []
-    assert [p["path_class"] for p in body["baseline_paths"]["impact"]] == message
-    assert [p["path_class"] for p in body["candidate_paths"]["impact"]] == [
-        "instruction",
-        *message,
-    ]
+    assert body["baseline"]["findings"] == 0
+    assert body["baseline_paths"]["impact"] == []
+    [path] = body["candidate_paths"]["impact"]
+    assert path["path_class"] == "instruction"
+    assert path["route_label"]  # the Compare cards name the way in
 
 
-def test_cross_file_demo_fixed_revision_removes_the_path(client: TestClient) -> None:
-    body = client.post("/api/diff/demo?scenario=cross-file&revision=fixed").json()
+@pytest.mark.parametrize("language", ["python", "typescript"])
+def test_cross_file_demo_fixed_revision_removes_the_path(
+    client: TestClient, language: str
+) -> None:
+    body = client.post(
+        f"/api/diff/demo?language={language}&scenario=cross-file&revision=fixed"
+    ).json()
+    assert body["candidate"]["findings"] == 0  # the fixed revision has nothing left to fix
+    assert body["candidate_paths"]["impact"] == []
     kinds = {c["kind"] for c in body["drift"]["changes"]}
     assert "impact_path_removed" in kinds
     assert body["drift"]["security_boundary_changed"] is False
