@@ -187,6 +187,20 @@
 - The scanner identifies references and risky configuration; it does not load,
   sandbox, or behaviorally test models.
 
+## What counts as an "AI package"
+
+Every dependency is inventoried. The `ai` flag, which the risk rules, graph and
+score act on, comes from a curated allowlist per ecosystem with one scope:
+
+- **In scope:** LLM provider SDKs, ML/DL frameworks, agent frameworks, MCP.
+- **Out of scope:** vector stores (Chroma, Pinecone, Weaviate, Milvus, Qdrant,
+  pgvector) and general cloud SDKs used to reach a hosted model (`boto3` for
+  Bedrock, `google-cloud-aiplatform` for Vertex, `watsonx`). They are in the
+  BOM with their purl, without the flag.
+
+The allowlist lags new SDKs. A missing entry is a recall miss, never a wrong
+claim.
+
 ## Agent identity and privilege drift
 
 - Verdicts reflect only the **supplied identity policies**. SCPs, permission
