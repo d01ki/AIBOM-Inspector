@@ -189,7 +189,10 @@ def test_diff_compares_two_revisions(client: TestClient) -> None:
     assert resp.status_code == 200
     body = resp.json()
     assert body["components_identical"] is True
-    assert body["baseline"]["findings"] == 0
+    # The baseline keeps its instructions but lets a user talk to a shell tool.
+    assert body["baseline"]["findings"] == 1
+    [path] = body["baseline_paths"]["impact"]
+    assert path["path_class"] == "direct_input"
     assert body["candidate"]["findings"] >= 1
     assert "impact_path_added" in {c["kind"] for c in body["drift"]["changes"]}
 
@@ -251,8 +254,13 @@ def test_cross_file_demo_payload_carries_bom_scope_and_graph(
         "operation",
     }
     assert all(node["file"] for node in nodes if node["role"] != "model" or node["file"])
-    assert body["baseline_paths"]["impact"] == []
-    assert len(body["candidate_paths"]["impact"]) == 1
+    # The TypeScript pair also sends the input as the user message, in both revisions.
+    message = ["direct_input"] if language == "typescript" else []
+    assert [p["path_class"] for p in body["baseline_paths"]["impact"]] == message
+    assert [p["path_class"] for p in body["candidate_paths"]["impact"]] == [
+        "instruction",
+        *message,
+    ]
 
 
 def test_cross_file_demo_fixed_revision_removes_the_path(client: TestClient) -> None:

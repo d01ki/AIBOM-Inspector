@@ -4,16 +4,73 @@ from __future__ import annotations
 
 import ast
 import io
+import re
 import tokenize
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
+from aibom.detectors.python.reaching import PythonReaching
+from aibom.detectors.reaching import Reaching
 from aibom.models.analysis import Reachability, SourceContext
 
-_ROUTE_DECORATORS = {"get", "post", "put", "patch", "delete", "options", "route"}
+_ROUTE_DECORATORS = {
+    "get",
+    "post",
+    "put",
+    "patch",
+    "delete",
+    "options",
+    "head",
+    "route",
+    "api_route",
+    "websocket",
+}
 _ENTRYPOINT_DECORATORS = _ROUTE_DECORATORS | {"command", "task", "tool"}
 _ENTRYPOINT_BASES = {"app", "api", "router", "blueprint", "cli", "mcp"}
+# What a router can be made with.  The variable it is stored in says nothing:
+# `chat = APIRouter()` serves requests exactly like `router = APIRouter()`.
+_ENTRYPOINT_CONSTRUCTORS = {
+    "FastAPI",
+    "APIRouter",
+    "Flask",
+    "Blueprint",
+    "APIBlueprint",
+    "Quart",
+    "Sanic",
+    "Starlette",
+    "Bottle",
+    "Typer",
+    "Celery",
+    "FastMCP",
+    "MCPServer",
+}
+_ROUTER_SUFFIXES = ("app", "api", "router", "routes", "blueprint", "bp")
+# `app.add_api_route("/chat", handler)` and Starlette's `Route("/chat", handler)`.
+_ROUTE_REGISTRARS = {
+    "add_api_route",
+    "add_api_websocket_route",
+    "add_route",
+    "add_url_rule",
+    "add_websocket_route",
+    "Route",
+    "WebSocketRoute",
+}
+# Decorators that never hand the function to someone else who might call it.
+_INERT_DECORATORS = {
+    "abstractmethod",
+    "cache",
+    "cached_property",
+    "classmethod",
+    "contextmanager",
+    "asynccontextmanager",
+    "lru_cache",
+    "overload",
+    "override",
+    "property",
+    "staticmethod",
+    "wraps",
+}
 _LAMBDA_NAMES = {"handler", "lambda_handler"}
 
 
@@ -46,6 +103,9 @@ class _Index(ast.NodeVisitor):
         self.calls: list[ast.Call] = []
         self.docstring_lines: set[int] = set()
         self.main_guard_nodes: set[int] = set()
+        self.constructors: dict[str, str] = {}
+        self.called_names: set[int] = set()
+        self.loaded_names: list[ast.Name] = []
         self._scope: list[str] = []
         self._main_depth = 0
 
@@ -84,7 +144,7 @@ class _Index(ast.NodeVisitor):
             name=node.name,
             qualified_name=qualified,
             node=node,
-            entrypoint_kind=_entrypoint_kind(node),
+            entrypoint_kind=_entrypoint_kind(node, self.constructors),
         )
         self.functions[qualified] = info
         self._record_docstring(node.body)
@@ -109,8 +169,18 @@ class _Index(ast.NodeVisitor):
             if node.level:
                 self.import_levels[local] = node.level
 
+    def visit_Name(self, node: ast.Name) -> None:  # noqa: N802
+        self.scopes[id(node)] = self.scope
+        if isinstance(node.ctx, ast.Load):
+            self.loaded_names.append(node)
+
     def visit_Assign(self, node: ast.Assign) -> None:  # noqa: N802
         self.scopes[id(node)] = self.scope
+        if isinstance(node.value, ast.Call):
+            constructor = _unqualified_call_name(node.value.func)
+            for target in node.targets:
+                if isinstance(target, ast.Name) and constructor:
+                    self.constructors[target.id] = constructor
         for target in node.targets:
             for name in _target_names(target):
                 self._add_assignment(name, node.value, node.lineno)
@@ -126,6 +196,7 @@ class _Index(ast.NodeVisitor):
     def visit_Call(self, node: ast.Call) -> None:  # noqa: N802
         self.scopes[id(node)] = self.scope
         self.calls.append(node)
+        self.called_names.add(id(node.func))
         if self._main_depth:
             self.main_guard_nodes.add(id(node))
         if self.scope is not None:
@@ -189,6 +260,9 @@ class PythonModule:
     main_guard_nodes: set[int]
     #: local name -> relative-import level (``from ..x import y`` is 2)
     import_levels: dict[str, int] = field(default_factory=dict)
+    #: functions handed to code this file does not show (a callback, a registry)
+    escaping: set[str] = field(default_factory=set)
+    _reaching: PythonReaching | None = field(default=None, repr=False, compare=False)
 
     def qualified_name(self, node: ast.AST) -> str | None:
         """Return a dotted symbol name with import aliases expanded."""
@@ -214,7 +288,18 @@ class PythonModule:
         scope = self.scope_for(node)
         return self.functions.get(scope) if scope is not None else None
 
+    def reaching(self, name: str, node: ast.AST) -> Reaching:
+        """Every definition of ``name`` that some execution can see at ``node``.
+
+        Use this to decide what a value *can* be.  ``assignment_for`` only
+        finds the nearest one, which is enough to identify a client object.
+        """
+        if self._reaching is None:
+            self._reaching = PythonReaching(self.tree, self.parents)
+        return self._reaching.lookup(name, node)
+
     def assignment_for(self, name: str, node: ast.AST) -> Assignment | None:
+        """The nearest plain assignment above ``node``; see :meth:`reaching`."""
         line = getattr(node, "lineno", 1)
         scope = self.scope_for(node)
         for key in ((scope, name), (None, name)):
@@ -255,22 +340,31 @@ class PythonModule:
         if not queue:
             return Reachability.UNKNOWN, []
 
-        while queue:
-            current, path = queue.popleft()
-            if current in seen:
-                continue
-            seen.add(current)
-            current_simple = current.split(".")[-1]
-            if current == scope or current_simple == target:
-                return Reachability.TRUE, path
-            current_info = self.functions.get(current)
-            if current_info is None:
-                continue
-            for called in sorted(current_info.calls):
-                qualified = simple_to_qualified.get(called)
-                if qualified is not None:
-                    queue.append((qualified, [*path, called]))
-        return Reachability.FALSE, []
+        def search() -> list[str] | None:
+            while queue:
+                current, path = queue.popleft()
+                if current in seen:
+                    continue
+                seen.add(current)
+                current_simple = current.split(".")[-1]
+                if current == scope or current_simple == target:
+                    return path
+                current_info = self.functions.get(current)
+                if current_info is None:
+                    continue
+                for called in sorted(current_info.calls):
+                    qualified = simple_to_qualified.get(called)
+                    if qualified is not None:
+                        queue.append((qualified, [*path, called]))
+            return None
+
+        found = search()
+        if found is not None:
+            return Reachability.TRUE, found
+        # A function passed to other code may be called by it: not proven
+        # reachable, and certainly not proven unreachable.
+        queue.extend((name, []) for name in sorted(self.escaping))
+        return (Reachability.FALSE if search() is None else Reachability.UNKNOWN), []
 
     def sanitized_source(self) -> str:
         """Blank comments/docstrings while preserving source line numbers."""
@@ -297,6 +391,7 @@ def parse_python(source: str, relative_path: str) -> PythonModule:
     tree = ast.parse(source, filename=relative_path, type_comments=True)
     index = _Index()
     index.visit(tree)
+    _register_routes(index)
     return PythonModule(
         relative_path=relative_path,
         source=source,
@@ -311,11 +406,34 @@ def parse_python(source: str, relative_path: str) -> PythonModule:
         docstring_lines=index.docstring_lines,
         main_guard_nodes=index.main_guard_nodes,
         import_levels=index.import_levels,
+        escaping=_escaping_functions(index),
+    )
+
+
+#: ``client.test.ts``, ``client.spec.tsx``, ``client_test.py``: tests kept next to
+#: the code they test.
+_TEST_FILE = re.compile(r"(\.(test|spec)\.[cm]?[jt]sx?|_test\.(py|go))$")
+
+
+_TEST_FOLDERS_BESIDE_SOURCE = frozenset({"__tests__", "__mocks__", "__fixtures__"})
+
+
+def is_test_beside_source(relative_path: str) -> bool:
+    """A test the naming marks, outside the directories that hold only tests."""
+    path = PurePosixPath(relative_path.lower())
+    return _directory_context(path) is SourceContext.PRODUCTION and (
+        not _TEST_FOLDERS_BESIDE_SOURCE.isdisjoint(path.parts)
+        or _TEST_FILE.search(path.name) is not None
     )
 
 
 def classify_source_context(relative_path: str) -> SourceContext:
-    path = PurePosixPath(relative_path.lower())
+    if is_test_beside_source(relative_path):
+        return SourceContext.TEST
+    return _directory_context(PurePosixPath(relative_path.lower()))
+
+
+def _directory_context(path: PurePosixPath) -> SourceContext:
     parts = set(path.parts)
     name = path.name
     if {
@@ -350,7 +468,55 @@ def _unqualified_call_name(node: ast.AST) -> str | None:
     return None
 
 
-def _entrypoint_kind(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
+def _register_routes(index: _Index) -> None:
+    """Mark handlers registered by a call instead of a decorator."""
+    for call in index.calls:
+        if _unqualified_call_name(call.func) not in _ROUTE_REGISTRARS:
+            continue
+        for argument in [*call.args, *(item.value for item in call.keywords)]:
+            info = index.functions.get(argument.id) if isinstance(argument, ast.Name) else None
+            if info is not None and info.entrypoint_kind is None:
+                info.entrypoint_kind = "http_route"
+
+
+def _escaping_functions(index: _Index) -> set[str]:
+    found = {
+        name.id
+        for name in index.loaded_names
+        if name.id in index.functions and id(name) not in index.called_names
+    }
+    for qualified, info in index.functions.items():
+        for decorator in info.node.decorator_list:
+            func = decorator.func if isinstance(decorator, ast.Call) else decorator
+            if _unqualified_call_name(func) not in _INERT_DECORATORS:
+                found.add(qualified)
+    return found
+
+
+def _is_router(base: str | None, decorator: ast.expr, constructors: dict[str, str]) -> bool:
+    """Whether ``base`` in ``@base.post(...)`` registers handlers."""
+    if base is None:
+        return False
+    if base in _ENTRYPOINT_BASES or constructors.get(base) in _ENTRYPOINT_CONSTRUCTORS:
+        return True
+    if not isinstance(decorator, ast.Call):
+        return False
+    if base.lower().endswith(_ROUTER_SUFFIXES):
+        return True
+    # Any other object, such as an imported router: a URL path is what tells
+    # `@chat.post("/send")` from `@cache.get("users")`.
+    paths = [*decorator.args[:1], *(k.value for k in decorator.keywords if k.arg == "path")]
+    return any(
+        isinstance(item, ast.Constant)
+        and isinstance(item.value, str)
+        and item.value.startswith("/")
+        for item in paths
+    )
+
+
+def _entrypoint_kind(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, constructors: dict[str, str]
+) -> str | None:
     if node.name in _LAMBDA_NAMES:
         return "lambda"
     for decorator in node.decorator_list:
@@ -358,7 +524,7 @@ def _entrypoint_kind(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None
         if not isinstance(func, ast.Attribute) or func.attr not in _ENTRYPOINT_DECORATORS:
             continue
         base = _unqualified_call_name(func.value)
-        if base not in _ENTRYPOINT_BASES:
+        if not _is_router(base, decorator, constructors):
             continue
         if func.attr in _ROUTE_DECORATORS:
             return "http_route"

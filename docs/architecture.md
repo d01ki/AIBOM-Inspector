@@ -94,9 +94,11 @@ untrusted path into a system/developer prompt is a high-severity
 sets.
 
 `build_impact_paths` is stricter than a graph reachability join. It requires a
-confirmed privileged exposure plus a direct agent tool binding and a bounded
-flow from a tool parameter into a recognized high-impact operation. The
-derived `ImpactPath` records the model, tool, controlled parameter, operation,
+direct agent tool binding, a bounded flow from a tool parameter into a
+recognized high-impact operation, and one way for untrusted text to get to that
+agent, recorded as `path_class`: `instruction` (a confirmed privileged exposure),
+`direct_input` (a remote user's message) or `external_content`. The last two are
+rated one step lower. The derived `ImpactPath` records the model, tool, controlled parameter, operation,
 severity, reachability, confidence, and source/sink/capability evidence.
 
 ## Cross-file analysis

@@ -14,6 +14,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from aibom import __version__
@@ -52,7 +53,7 @@ from aibom.impact import ImpactPath, build_impact_paths
 from aibom.inventory import Inventory
 from aibom.models.entities import EntityType
 from aibom.models.findings import Finding, SecurityScore, Severity
-from aibom.policy import production_view
+from aibom.policy import production_view, unanalyzed_code
 from aibom.report.html import render_html
 from aibom.risk.scoring import headline
 from aibom.service import ScanResult, run_scan
@@ -188,6 +189,14 @@ def scan(
             "(info|low|medium|high|critical).",
         ),
     ] = None,
+    fail_on_incomplete: Annotated[
+        bool | None,
+        typer.Option(
+            "--fail-on-incomplete/--allow-incomplete",
+            help="Exit non-zero if a production Python or JS/TS file could not be analyzed "
+            "(syntax error, or over the 2 MB limit). Default: allow, and list the files.",
+        ),
+    ] = None,
     min_confidence: Annotated[
         float | None,
         typer.Option("--min-confidence", help="Drop entities whose best evidence is below this."),
@@ -314,6 +323,9 @@ def scan(
     effective_min_confidence = (
         min_confidence if min_confidence is not None else config.min_confidence
     )
+    if not 0.0 <= effective_min_confidence <= 1.0:
+        console.print("[red]error:[/red] --min-confidence must be between 0 and 1")
+        raise typer.Exit(code=2)
     disabled = set(config.disable_detectors) | set(disable_detector or [])
     ignore_rules = config.ignore_rules + [
         r for r in (ignore_rule or []) if r not in config.ignore_rules
@@ -379,6 +391,16 @@ def scan(
             f"[dim]Read {st.files_scanned} files ({st.bytes_scanned // 1024} KB) "
             f"in {st.duration_ms} ms{manifests}[/dim]"
         )
+        for label, files in (
+            ("Not parsed, so no path was looked for", st.unparsed_files),
+            ("Not read (over 2 MB or unreadable)", st.skipped_files),
+        ):
+            if files:
+                more = f" and {len(files) - 5} more" if len(files) > 5 else ""
+                console.print(
+                    f"[yellow]{label}:[/yellow] {escape(', '.join(files[:5]))}{more}",
+                    soft_wrap=True,
+                )
         production_inventory = production_view(inventory)
         excluded = len(inventory.entities) - len(production_inventory.entities)
         if excluded:
@@ -429,6 +451,17 @@ def scan(
         _write_or_exit(sarif, to_sarif_json(findings), "SARIF log")
 
     if fail_threshold is not None and any(f.severity.rank >= fail_threshold.rank for f in findings):
+        raise typer.Exit(code=1)
+    gate_incomplete = (
+        fail_on_incomplete if fail_on_incomplete is not None else config.fail_on_incomplete
+    )
+    missed = unanalyzed_code(inventory) if gate_incomplete else []
+    if missed:
+        console.print(
+            f"[red]error:[/red] incomplete analysis: {len(missed)} source file(s) could not "
+            f"be analyzed: {escape(', '.join(missed[:5]))}",
+            soft_wrap=True,
+        )
         raise typer.Exit(code=1)
 
 
@@ -1134,9 +1167,22 @@ def _render_drift(report: DriftReport) -> None:
     if report.security_boundary_changed:
         console.print("[bold red]Security boundary changed[/bold red]")
     else:
-        console.print("[green]Security boundary unchanged[/green]")
-    if not report.changes:
+        console.print(
+            "[yellow]No boundary change found in the files that could be analyzed[/yellow]"
+            if report.analysis_incomplete
+            else "[green]Security boundary unchanged[/green]"
+        )
+    if report.analysis_incomplete:
+        files = report.unanalyzed_files
+        more = f" and {len(files) - 5} more" if len(files) > 5 else ""
+        console.print(
+            f"[yellow]Not analyzed in the candidate:[/yellow] "
+            f"{escape(', '.join(files[:5]))}{more}",
+            soft_wrap=True,
+        )
+    if not report.changes and not report.analysis_incomplete:
         console.print("[green]No AI supply-chain or trust-boundary drift detected.[/green]")
+    if not report.changes:
         return
 
     table = Table(title="Security-significant changes", show_lines=False)
@@ -1197,7 +1243,7 @@ def _render_impacts(paths: list[ImpactPath], *, empty_note: bool = True) -> None
     for path in paths:
         models = ", ".join(path.model_names) or "unresolved model"
         route = (
-            f"{path.source_kind} -> privileged instructions -> {models} -> "
+            f"{path.source_kind} -> {path.route_label} -> {models} -> "
             f"{', '.join(path.tool_names)}\n[dim]{_EVIDENCE_LABEL[path.evidence_level]}"
             f"{' · cross-file' if path.cross_file else ''}[/dim]"
         )

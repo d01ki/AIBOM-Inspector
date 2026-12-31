@@ -236,9 +236,20 @@ def coverage_notes(inventory: Inventory) -> list[str]:
     if inventory.stats.parse_errors:
         notes.append(
             f"{len(inventory.stats.parse_errors)} file(s) could not be parsed structurally "
-            "and were read with a pattern fallback."
+            "and were read with a pattern fallback; input-to-tool paths were not looked for "
+            f"in them: {_some(inventory.stats.unparsed_files)}."
+        )
+    if inventory.stats.skipped_files:
+        notes.append(
+            f"{len(inventory.stats.skipped_files)} file(s) were not read (over the 2 MB limit "
+            f"or unreadable): {_some(inventory.stats.skipped_files)}."
         )
     return notes
+
+
+def _some(files: list[str], limit: int = 5) -> str:
+    shown = ", ".join(files[:limit])
+    return f"{shown} and {len(files) - limit} more" if len(files) > limit else shown
 
 
 def _coverage_notes(inventory: Inventory) -> str:
@@ -409,7 +420,7 @@ def _graph_section(inventory: Inventory, findings: list[Finding]) -> str:
         models = ", ".join(path.get("model_names", [])) or "unresolved model"
         tools = ", ".join(path.get("tool_names", [])) or "unresolved tool"
         route = (
-            f"{path['source_kind']} -> privileged instructions -> {models} -> {tools}"
+            f"{path['source_kind']} -> {path['route_label']} -> {models} -> {tools}"
         )
         capabilities = path.get("capabilities", [])
         consequences = "; ".join(

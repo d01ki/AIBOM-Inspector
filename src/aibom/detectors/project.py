@@ -59,6 +59,9 @@ class Budget:
         self.limit = limit
         self.used = 0
         self.exhausted = False
+        #: times a trace stopped because it met itself, so partial results are
+        #: not mistaken for complete ones
+        self.cycles = 0
 
     def spend(self) -> bool:
         """Consume one unit; return False (and latch) once the bound is hit."""

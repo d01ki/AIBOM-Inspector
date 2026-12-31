@@ -48,7 +48,12 @@ The index it produces mirrors the Python one — import aliases (resolving npm
 scopes and `node:` prefixes), scoped bindings, call sites, and entrypoint
 classification. Entrypoints are recognized from framework-named exports
 (`export async function POST`), router registrations (`app.post(path, handler)`),
-and tool registrars (`server.tool(name, schema, handler)`).
+and tool registrars (`server.tool(name, schema, handler)`). What makes an object
+a router is how it was created (`new Hono()`, `express.Router()`) or, with a URL
+path as the first argument, a name ending in `router`, `app` or similar. Python
+routes work the same way (`APIRouter()`, `@chat.post("/send")`,
+`app.add_api_route("/send", handler)`). A Python function that is passed to other
+code is `unknown`, never unreachable.
 
 `javascript.prompt-flow.ast` then applies the same reasoning as its Python
 counterpart:
@@ -100,7 +105,13 @@ plus Anthropic Messages and Completions. Direct message lists are split by role
 so untrusted user content does not taint an independent static system message.
 
 The bounded tracer follows assignments, concatenation, f-strings, containers,
-subscripts, and call arguments. With the project index it crosses files: a
+subscripts, and call arguments. A name stands for every value it can hold at
+that point, not for the nearest assignment above it: a small reaching-definitions
+analysis (`detectors/reaching.py`, shared by both languages) covers branches,
+loops, `try`, `+=` and list appends. An input that one branch overwrites with a
+constant is still reported through the other branch; one that every branch
+overwrites is not. The content hash of a prompt is only recorded when a single
+assignment reaches it. With the project index it crosses files: a
 parameter is bound to its resolved call sites, a call into a project function
 is traced through that function's returns (so a helper returning only literals
 sanitizes), and an imported constant is followed to its definition. Taint
@@ -164,6 +175,52 @@ when a revision connects that path while the component set remains unchanged,
 `impact_path_unresolved` (never gated) when a privileged prompt with a
 steerable tool gains an input the tracer cannot resolve.
 
+### Agents steered without owning their instructions
+
+Two more rules use the same tool proof with a weaker way in. A user message is
+normal and is never a finding by itself; the finding is about the tool behind it.
+
+- `AIBOM-IMPACT-002`: input from HTTP, a WebSocket, an event, or an MCP client
+  reaches a non-privileged prompt of the call that binds the tool. For the
+  OpenAI Agents SDK that is `Runner.run(agent, input)` (Python) and
+  `run(agent, input)` (JS/TS); the agent is followed to its constructor, also
+  in another file. Command-line input is left out: the operator is steering
+  their own agent. When the instructions of the same agent are user-controlled,
+  only `AIBOM-IMPACT-001` is reported.
+- `AIBOM-IMPACT-003`: the same agent also binds a tool that returns a page whose
+  host a tool parameter chooses, or an SDK web search tool. It also covers code
+  that loads a URL the user chose and sends the page as a message. A page on a
+  fixed host, a file, a database or a vector store stays `unknown`: the code
+  does not show who can write there. That an attacker controls a page is an
+  assumption, and every such path says so.
+
+Some tools of the OpenAI Agents SDK act by themselves, so no function of the
+project holds the operation. They are recorded where they are constructed, under
+the SDK's name for them:
+
+| Tool | Operation | Class for 002 and 003 |
+|---|---|---|
+| `ShellTool`, `LocalShellTool`, `shellTool` | command execution | High |
+| `ComputerTool`, `computerTool` | external action (clicks, typing) | Medium |
+| `ApplyPatchTool`, `applyPatchTool` | file changes and deletion | Medium |
+
+A shell tool counts only when it runs on this host: it has an executor (`shell` in
+JS/TS), or its environment is `local`. A container at OpenAI is left out. An
+`on_approval` / `onApproval` callback can answer in place of a person, so a tool
+that has one is not treated as always needing approval.
+
+Severity is one step below `AIBOM-IMPACT-001` (command execution is High), since
+the developer's instructions still apply. If every reachable operation is in a
+tool that always needs approval (`needs_approval=True`, `needsApproval: true`, or
+`toolApproval: { name: "user-approval" }`) the finding is Info. An approval
+decided by a function is not trusted.
+
+`aibom diff` reports a new tool on such an agent as `impact_path_added` and a
+removed approval as `impact_path_changed`. Moving input out of the instructions
+into the user message, or adding an approval, is `impact_path_reduced`: Info,
+never a boundary change. It only counts for the same agent with no additional
+operation.
+
 ## Tools and the MCP capability graph
 
 `python.tool-capability.ast` and `javascript.tool-capability.ast` record every
@@ -177,7 +234,7 @@ grades each one:
 | `declared` | a tool definition no analyzed agent binds |
 | `registered` | registered on an MCP server: the client chooses the arguments |
 | `bound` | listed in an analyzed agent's `tools` |
-| `potentially_reachable` | an MCP tool with a parameter-controlled operation, or a bound tool whose agent's privileged instructions are proven user-controlled |
+| `potentially_reachable` | an MCP tool with a parameter-controlled operation, or a bound tool whose agent takes proven user-controlled instructions or a remote user's message |
 | `unknown` | an MCP registration whose handler cannot be resolved |
 
 The state is behavior: it is excluded from the BOM-identity fields and drift

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from aibom.impact import build_impact_paths
+from aibom.impact import DIRECT, EXTERNAL, INSTRUCTION, ImpactPath, build_impact_paths
 from aibom.inventory import Inventory
 from aibom.models.entities import Dataset, EntityType, Model, Package, Prompt, Service
 from aibom.models.evidence import Evidence
@@ -420,7 +420,9 @@ def tdr_012_unpinned_package(inv: Inventory) -> list[Finding]:
 def aibom_prompt_004_untrusted_instruction(inv: Inventory) -> list[Finding]:
     """Flag a proven untrusted source-to-system/developer prompt path."""
     out: list[Finding] = []
-    impact_prompt_ids = {path.prompt_id for path in build_impact_paths(inv)}
+    impact_prompt_ids = {
+        path.prompt_id for path in build_impact_paths(inv) if path.path_class == INSTRUCTION
+    }
     for prompt in _prompts(inv):
         if prompt.user_controlled is not True or prompt.kind not in {"system", "developer"}:
             continue
@@ -463,6 +465,8 @@ def aibom_impact_001_bound_tool_blast_radius(inv: Inventory) -> list[Finding]:
     """Flag a strongly linked input -> instructions -> agent tool impact path."""
     out: list[Finding] = []
     for path in build_impact_paths(inv):
+        if path.path_class != INSTRUCTION:
+            continue
         tools = ", ".join(path.tool_names)
         consequences = path.consequence
         parameters = ", ".join(
@@ -509,6 +513,100 @@ def aibom_impact_001_bound_tool_blast_radius(inv: Inventory) -> list[Finding]:
     return out
 
 
+# AIBOM-IMPACT-002 / -003 - an agent steered without owning its instructions
+
+
+def aibom_impact_002_user_message(inv: Inventory) -> list[Finding]:
+    """Flag a remote user's message to an agent that can act on it.
+
+    A user message is normal; the finding is about the tool behind it.  An
+    agent whose instructions are already user-controlled is reported once, by
+    the stronger AIBOM-IMPACT-001.
+    """
+    paths = build_impact_paths(inv)
+    owned = {path.agent_site for path in paths if path.path_class == INSTRUCTION}
+    return [
+        _steering_finding(
+            path,
+            rule_id="AIBOM-IMPACT-002",
+            title="A remote user's message can steer an agent with a sensitive tool",
+            cause=f"{path.source_kind} is sent as a message to an agent that binds",
+            remediation=(
+                "Give this agent only tools its users may use directly: limit the operation to "
+                "an allowlist, run it with the user's own permissions, or require approval."
+            ),
+        )
+        for path in _one_per_agent(paths, DIRECT)
+        if path.agent_site not in owned
+    ]
+
+
+def aibom_impact_003_external_content(inv: Inventory) -> list[Finding]:
+    """Flag an agent that reads outside content and can act on it."""
+    return [
+        _steering_finding(
+            path,
+            rule_id="AIBOM-IMPACT-003",
+            title="An agent that reads external content has a sensitive tool",
+            cause=(
+                "a page at an address the user chose is sent to an agent that binds"
+                if path.exposure_path_id
+                else f"external content ({path.source_kind}) is returned to an agent that binds"
+            ),
+            remediation=(
+                "Read external content in an agent without sensitive tools and pass on only "
+                "checked data, restrict which sites can be read, or require approval."
+            ),
+        )
+        for path in _one_per_agent(build_impact_paths(inv), EXTERNAL)
+    ]
+
+
+def _one_per_agent(paths: list[ImpactPath], path_class: str) -> list[ImpactPath]:
+    """The most severe path of each agent (``paths`` is sorted by severity)."""
+    found: dict[str, ImpactPath] = {}
+    for path in paths:
+        if path.path_class == path_class:
+            found.setdefault(path.agent_site or path.id, path)
+    return list(found.values())
+
+
+def _steering_finding(
+    path: ImpactPath, *, rule_id: str, title: str, cause: str, remediation: str
+) -> Finding:
+    approval = (
+        " Every call needs a person's approval, so this is informational."
+        if all(item.approval_required for item in path.capabilities)
+        else ""
+    )
+    evidence = (
+        "every hop proven statically"
+        if path.evidence_level == "proven_static"
+        else "potential"
+    )
+    return Finding(
+        rule_id=rule_id,
+        title=title,
+        severity=path.severity,
+        category=RiskCategory.CONFIGURATION,
+        description=(
+            f"Static analysis shows that {cause} {', '.join(path.tool_names)}; its "
+            f"model-controlled parameters reach operations that could {path.consequence}. The "
+            "developer's instructions still apply, so this is a potential steering path, not "
+            f"proof that exploitation succeeds.{approval} Evidence: {evidence} "
+            f"({path.limitations[0].rstrip('.')})."
+        ),
+        remediation=remediation,
+        entity_id=path.prompt_id,
+        entity_name=path.prompt_name,
+        source_evidence=_copy_evidence(path.source_evidence),
+        source_kind=path.source_kind,
+        sink_kind=path.sink_kind,
+        trust_boundary=path.trust_boundary,
+        evidence_level=path.evidence_level,
+    )
+
+
 #: Registry of all rules, evaluated in order.
 ALL_RULES: list[Rule] = [
     tdr_001_pickle_weights,
@@ -525,4 +623,6 @@ ALL_RULES: list[Rule] = [
     tdr_012_unpinned_package,
     aibom_prompt_004_untrusted_instruction,
     aibom_impact_001_bound_tool_blast_radius,
+    aibom_impact_002_user_message,
+    aibom_impact_003_external_content,
 ]

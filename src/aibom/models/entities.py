@@ -153,6 +153,25 @@ class ToolCapability(BaseModel):
         default_factory=list,
         description="Tool parameters proven to influence the operation call.",
     )
+    approval_required: bool = Field(
+        default=False,
+        description="The code requires a person to approve every call of the tool. False also "
+        "when approval is decided at run time.",
+    )
+    source_evidence: list[Evidence] = Field(default_factory=list)
+
+
+class ToolIngestion(BaseModel):
+    """Content from outside the project that a bound tool hands to the model.
+
+    Recorded only when the page is chosen by a tool parameter and returned, or
+    when the tool is a web search built into the SDK.  A tool that reads from a
+    fixed host is not listed: who can write there is not visible in the code.
+    """
+
+    tool_name: str
+    kind: str = Field(description="web_page | web_search")
+    operation: str = Field(description="Sanitized qualified call name.")
     source_evidence: list[Evidence] = Field(default_factory=list)
 
 
@@ -190,6 +209,15 @@ class Prompt(Entity):
         default_factory=list,
         description="Security-relevant operations proven inside directly bound tools.",
     )
+    ingestions: list[ToolIngestion] = Field(
+        default_factory=list,
+        description="External content that directly bound tools return to the model.",
+    )
+    agent_site: str | None = Field(
+        default=None,
+        description="Location of the call that binds the tools: prompts with the same value "
+        "steer the same agent.",
+    )
     data_flow_path: list[ResolutionStep] = Field(
         default_factory=list,
         description="Sanitized source-to-sink steps; prompt content is never retained.",
@@ -220,7 +248,8 @@ class Tool(Entity):
     * ``bound`` - listed in an analyzed agent constructor's ``tools``;
     * ``potentially_reachable`` - untrusted input can steer it: an MCP tool
       whose parameter reaches a recognized operation, or a bound tool whose
-      agent's privileged instructions are proven user-controlled;
+      agent takes proven user-controlled instructions or a remote user's
+      message (the latter not when every call needs approval);
     * ``unknown`` - registered, but the handler could not be resolved.
 
     ``state`` is behavior, not identity: it is excluded from the component

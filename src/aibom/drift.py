@@ -9,18 +9,28 @@ declared to invoked/reachable usage.
 from __future__ import annotations
 
 import hashlib
+from collections import Counter, defaultdict
 from enum import Enum
+from pathlib import PurePosixPath
 from typing import Any
 
 from pydantic import BaseModel, Field
 
 from aibom.detectors.flow import is_potential
-from aibom.exposure import ExposurePath, build_exposure_paths, prompt_slots
-from aibom.impact import ImpactPath, build_impact_paths, build_unresolved_impacts
+from aibom.exposure import ExposurePath, PromptSlot, build_exposure_paths, prompt_slots
+from aibom.impact import (
+    DIRECT,
+    INSTRUCTION,
+    ROUTE_LABELS,
+    ImpactPath,
+    build_impact_paths,
+    build_unresolved_impacts,
+)
 from aibom.models.analysis import Reachability
 from aibom.models.entities import Agent, Entity, EntityType, Model, Package, Prompt, Service, Tool
 from aibom.models.evidence import Evidence
 from aibom.models.findings import Finding, Severity
+from aibom.policy import unanalyzed_code
 from aibom.service import ScanResult
 
 
@@ -32,6 +42,7 @@ class DriftKind(str, Enum):
     IMPACT_PATH_ADDED = "impact_path_added"
     IMPACT_PATH_REMOVED = "impact_path_removed"
     IMPACT_PATH_CHANGED = "impact_path_changed"
+    IMPACT_PATH_REDUCED = "impact_path_reduced"
     IMPACT_PATH_UNRESOLVED = "impact_path_unresolved"
     TOOL_REACHABILITY_ESCALATED = "tool_reachability_escalated"
     PROMPT_CONTENT_CHANGED = "prompt_content_changed"
@@ -43,6 +54,7 @@ class DriftKind(str, Enum):
     COMPONENT_CHANGED = "component_changed"
     FINDING_ADDED = "finding_added"
     FINDING_RESOLVED = "finding_resolved"
+    ANALYSIS_INCOMPLETE = "analysis_incomplete"
 
 
 class DriftChange(BaseModel):
@@ -106,6 +118,12 @@ class DriftReport(BaseModel):
         default=False,
         description="A proven or potential exposure/impact path was added or changed.",
     )
+    analysis_incomplete: bool = Field(
+        default=False,
+        description="Some production source files of the candidate could not be analyzed, so "
+        "an unchanged boundary is not established for them.",
+    )
+    unanalyzed_files: list[str] = Field(default_factory=list)
 
 
 def compare_scan_results(baseline: ScanResult, candidate: ScanResult) -> DriftReport:
@@ -118,6 +136,7 @@ def compare_scan_results(baseline: ScanResult, candidate: ScanResult) -> DriftRe
     changes.extend(_compare_entities(baseline, candidate))
     changes.extend(_compare_tools(baseline, candidate, changes))
     changes.extend(_compare_findings(baseline, candidate))
+    changes.extend(_compare_coverage(baseline, candidate))
     changes.sort(key=lambda change: (-change.severity.rank, change.kind.value, change.id))
 
     severity_counts = {severity.value: 0 for severity in Severity}
@@ -126,7 +145,14 @@ def compare_scan_results(baseline: ScanResult, candidate: ScanResult) -> DriftRe
         severity_counts[change.severity.value] += 1
         kind_counts[change.kind.value] += 1
 
+    unanalyzed = unanalyzed_code(candidate.inventory)
+    # The user message an input was moved to is part of that reduction.
+    reduced = {
+        change.after_id for change in changes if change.kind is DriftKind.IMPACT_PATH_REDUCED
+    }
     return DriftReport(
+        analysis_incomplete=bool(unanalyzed),
+        unanalyzed_files=unanalyzed,
         baseline_target=baseline.inventory.metadata.target,
         candidate_target=candidate.inventory.metadata.target,
         changes=changes,
@@ -134,7 +160,14 @@ def compare_scan_results(baseline: ScanResult, candidate: ScanResult) -> DriftRe
         kind_counts=kind_counts,
         bom=compare_boms(baseline, candidate),
         security_boundary_changed=any(
-            change.kind in _BOUNDARY_KINDS and change.gates for change in changes
+            change.kind in _BOUNDARY_KINDS
+            and change.gates
+            and not (
+                change.kind is DriftKind.EXPOSURE_ADDED
+                and change.severity is Severity.INFO
+                and change.after_id in reduced
+            )
+            for change in changes
         ),
     )
 
@@ -154,7 +187,9 @@ def _compare_exposures(
 ) -> list[DriftChange]:
     before = {path.prompt_anchor: path for path in build_exposure_paths(baseline.inventory)}
     after = _pair_relocated(
-        before, {path.prompt_anchor: path for path in build_exposure_paths(candidate.inventory)}
+        before,
+        {path.prompt_anchor: path for path in build_exposure_paths(candidate.inventory)},
+        _SinkMoves(baseline, candidate),
     )
     changes: list[DriftChange] = []
 
@@ -224,13 +259,50 @@ def _compare_exposures(
     return changes
 
 
+class _SinkMoves:
+    """Whether a path may be the same path at another sink.
+
+    Two paths with the same shape are not the same path when both sinks exist
+    in both revisions: one route was fixed and another one broke.  A sink only
+    moved if its old place lost one and its new place gained one, or if the
+    same file still serves it from the same route in another order.
+    """
+
+    def __init__(self, baseline: ScanResult, candidate: ScanResult) -> None:
+        self._before = {slot.anchor: slot for slot in prompt_slots(baseline.inventory)}
+        self._after = {slot.anchor: slot for slot in prompt_slots(candidate.inventory)}
+        self._count_before = Counter(slot.key for slot in self._before.values())
+        self._count_after = Counter(slot.key for slot in self._after.values())
+
+    def candidate_agent(self, anchor: str) -> str | None:
+        """The agent that a baseline prompt belongs to in the candidate."""
+        slot = self._after.get(anchor)
+        return slot.prompt.agent_site if slot is not None else None
+
+    def possible(self, old_anchor: str, new_anchor: str) -> bool:
+        old, new = self._before.get(old_anchor), self._after.get(new_anchor)
+        if old is None or new is None:
+            return False
+        if old.key == new.key:
+            return _route(old) == _route(new)
+        return (
+            self._count_before[old.key] > self._count_after[old.key]
+            and self._count_after[new.key] > self._count_before[new.key]
+        )
+
+
+def _route(slot: PromptSlot) -> list[str]:
+    return slot.prompt.reachability_path
+
+
 def _pair_relocated(
-    before: dict[str, ExposurePath], after: dict[str, ExposurePath]
+    before: dict[str, ExposurePath], after: dict[str, ExposurePath], moves: _SinkMoves
 ) -> dict[str, ExposurePath]:
     """Re-key a candidate exposure whose sink only moved (file, function, lines).
 
     Two exposures with the same source kind, sink kind, trust boundary,
-    privilege and models are the same exposure when neither has a slot match.
+    privilege and models are the same exposure when neither has a slot match and
+    the sink itself moved.
     """
 
     def key(path: ExposurePath) -> tuple[object, ...]:
@@ -246,7 +318,12 @@ def _pair_relocated(
     rekeyed = dict(after)
     for anchor in sorted(after.keys() - before.keys()):
         match = next(
-            (old for old in unmatched_before if key(before[old]) == key(after[anchor])), None
+            (
+                old
+                for old in unmatched_before
+                if key(before[old]) == key(after[anchor]) and moves.possible(old, anchor)
+            ),
+            None,
         )
         if match is None:
             continue
@@ -268,18 +345,43 @@ def _compare_impacts(
     """
     before_paths = build_impact_paths(baseline.inventory)
     after_paths = build_impact_paths(candidate.inventory)
-    pairs, added, removed = _match_paths(before_paths, after_paths)
+    moves = _SinkMoves(baseline, candidate)
+    pairs: list[tuple[ImpactPath, ImpactPath]] = []
+    added: list[ImpactPath] = []
+    removed: list[ImpactPath] = []
+    for path_class in ROUTE_LABELS:
+        matched = _match_paths(
+            [path for path in before_paths if path.path_class == path_class],
+            [path for path in after_paths if path.path_class == path_class],
+            moves,
+        )
+        pairs.extend(matched[0])
+        added.extend(matched[1])
+        removed.extend(matched[2])
     changes: list[DriftChange] = []
 
     for path in added:
+        stronger = _replaced_path(path, removed, moves)
+        if stronger is not None:
+            changes.append(
+                _reduced_change(
+                    stronger,
+                    path,
+                    "Untrusted input moved out of privileged instructions",
+                    f"{path.source_kind} no longer reaches the instructions of the agent with "
+                    f"{', '.join(path.tool_names)}; it is now a user message. The tools are "
+                    "still reachable, at lower severity.",
+                )
+            )
+            continue
         changes.append(
             _change(
                 DriftKind.IMPACT_PATH_ADDED,
                 path.severity,
                 _added_title(path),
                 (
-                    f"Untrusted {path.source_kind} can now reach privileged instructions "
-                    f"for directly bound tool(s) {', '.join(path.tool_names)}, with potential "
+                    f"Untrusted {path.source_kind} can now reach {_destination(path)} "
+                    f"directly bound tool(s) {', '.join(path.tool_names)}, with potential "
                     f"to {path.consequence}."
                 ),
                 entity_type=EntityType.PROMPT.value,
@@ -311,11 +413,26 @@ def _compare_impacts(
         )
 
     for old, new in pairs:
-        if _impact_signature(old) == _impact_signature(new) and (
-            old.evidence_level == new.evidence_level
-        ):
+        same_surface = _impact_signature(old) == _impact_signature(new)
+        same_level = old.evidence_level == new.evidence_level
+        approval_lost = same_surface and _approved(old) - _approved(new)
+        approval_gained = same_surface and _approved(new) - _approved(old)
+        if same_surface and same_level and not approval_lost:
+            if approval_gained:
+                changes.append(
+                    _reduced_change(
+                        old,
+                        new,
+                        "Agent tool now requires approval",
+                        f"Calls to {_tools_of(approval_gained)} now need a person's approval.",
+                    )
+                )
             continue
-        if _impact_signature(old) == _impact_signature(new):
+        if approval_lost:
+            description = (
+                f"Calls to {_tools_of(approval_lost)} no longer need a person's approval."
+            )
+        elif same_surface:
             description = (
                 f"The evidence for the path to {', '.join(new.tool_names)} changed from "
                 f"{old.evidence_level} to {new.evidence_level}."
@@ -347,7 +464,10 @@ def _compare_impacts(
         )
 
     # Unresolved candidates: shown so silence is not read as safety, never gated.
-    previous = [*before_paths, *build_unresolved_impacts(baseline.inventory)]
+    previous = [
+        *(path for path in before_paths if path.path_class == INSTRUCTION),
+        *build_unresolved_impacts(baseline.inventory),
+    ]
     known_before = {path.prompt_anchor for path in previous}
     known_semantic = {(path.sink_kind, _impact_signature(path)) for path in previous}
     for path in build_unresolved_impacts(candidate.inventory):
@@ -376,8 +496,58 @@ def _compare_impacts(
     return changes
 
 
+def _destination(path: ImpactPath) -> str:
+    if path.path_class == INSTRUCTION:
+        return "privileged instructions for"
+    return f"an agent as {'a ' if path.path_class == DIRECT else ''}{path.route_label} next to"
+
+
+def _replaced_path(
+    path: ImpactPath, removed: list[ImpactPath], moves: _SinkMoves
+) -> ImpactPath | None:
+    """The stronger path of the same agent that this one is what is left of.
+
+    Moving input from the instructions into the user message is the recommended
+    fix, so it must not fail a gate.  It only counts when the same agent lost
+    the stronger path and its tools did not grow or lose an approval.
+    """
+    if path.path_class != DIRECT or not path.agent_site:
+        return None
+    return next(
+        (
+            old
+            for old in removed
+            if old.path_class == INSTRUCTION
+            and moves.candidate_agent(old.prompt_anchor) == path.agent_site
+            and set(_impact_signature(path)) <= set(_impact_signature(old))
+            and not (_approved(old) & set(_impact_signature(path))) - _approved(path)
+        ),
+        None,
+    )
+
+
+def _reduced_change(
+    old: ImpactPath, new: ImpactPath, title: str, description: str
+) -> DriftChange:
+    return _change(
+        DriftKind.IMPACT_PATH_REDUCED,
+        Severity.INFO,
+        title,
+        description,
+        entity_type=EntityType.PROMPT.value,
+        before_id=old.prompt_id,
+        after_id=new.prompt_id,
+        before_name=old.prompt_name,
+        after_name=new.prompt_name,
+        before_evidence=old.source_evidence,
+        after_evidence=new.source_evidence,
+        evidence_level=new.evidence_level,
+        details={"before": _impact_details(old), "after": _impact_details(new)},
+    )
+
+
 def _match_paths(
-    before: list[ImpactPath], after: list[ImpactPath]
+    before: list[ImpactPath], after: list[ImpactPath], moves: _SinkMoves
 ) -> tuple[list[tuple[ImpactPath, ImpactPath]], list[ImpactPath], list[ImpactPath]]:
     pairs: list[tuple[ImpactPath, ImpactPath]] = []
     after_by_anchor = {path.prompt_anchor: path for path in after}
@@ -394,7 +564,13 @@ def _match_paths(
     removed: list[ImpactPath] = []
     for path in remaining_before:
         match = next(
-            (item for item in remaining_after if item.semantic_key == path.semantic_key), None
+            (
+                item
+                for item in remaining_after
+                if item.semantic_key == path.semantic_key
+                and moves.possible(path.prompt_anchor, item.prompt_anchor)
+            ),
+            None,
         )
         if match is None:
             removed.append(path)
@@ -595,38 +771,135 @@ def _compare_findings(
     baseline: ScanResult,
     candidate: ScanResult,
 ) -> list[DriftChange]:
-    before = {_finding_key(item): item for item in baseline.findings if _drift_finding(item)}
-    after = {_finding_key(item): item for item in candidate.findings if _drift_finding(item)}
-    changes: list[DriftChange] = []
+    before = _group_findings(baseline.findings)
+    after = _group_findings(candidate.findings)
+    # A renamed file takes its findings along.
+    gone = set(baseline.inventory.stats.files_read) - set(candidate.inventory.stats.files_read)
     for key in sorted(after.keys() - before.keys()):
-        finding = after[key]
-        changes.append(
-            _change(
-                DriftKind.FINDING_ADDED,
-                finding.severity,
-                "New risk finding",
-                f"{finding.rule_id}: {finding.title}",
-                after_id=finding.entity_id,
-                after_name=finding.entity_name,
-                after_evidence=finding.source_evidence,
-                details={"rule_id": finding.rule_id},
-            )
+        rule_id, file, subject = key
+        old = next(
+            (k for k in sorted(before) if k[0] == rule_id and k[2] == subject and k[1] in gone),
+            None,
         )
-    for key in sorted(before.keys() - after.keys()):
-        finding = before[key]
+        if file and old is not None and old not in after:
+            before[key] = before.pop(old)
+    changes: list[DriftChange] = []
+    for key in sorted(after):
+        for finding in after[key][len(before.get(key, ())) :]:
+            changes.append(
+                _change(
+                    DriftKind.FINDING_ADDED,
+                    finding.severity,
+                    "New risk finding",
+                    _finding_text(finding),
+                    after_id=finding.entity_id,
+                    after_name=finding.entity_name,
+                    after_evidence=finding.source_evidence,
+                    details={"rule_id": finding.rule_id},
+                )
+            )
+    for key in sorted(before):
+        for finding in before[key][len(after.get(key, ())) :]:
+            changes.append(
+                _change(
+                    DriftKind.FINDING_RESOLVED,
+                    Severity.INFO,
+                    "Risk finding resolved",
+                    _finding_text(finding),
+                    before_id=finding.entity_id,
+                    before_name=finding.entity_name,
+                    before_evidence=finding.source_evidence,
+                    details={"rule_id": finding.rule_id},
+                )
+            )
+    return changes
+
+
+def _group_findings(findings: list[Finding]) -> dict[tuple[str, str, str], list[Finding]]:
+    """Findings by what they are about.
+
+    One about a component is identified by the component.  One about a place in
+    the code, such as a hardcoded secret, is identified by the file and what
+    was matched there, never the line; a second one is a second finding.
+    """
+    groups: dict[tuple[str, str, str], list[Finding]] = defaultdict(list)
+    for finding in findings:
+        if not _drift_finding(finding):
+            continue
+        subject = finding.entity_name or finding.entity_id
+        evidence = finding.source_evidence[0] if finding.source_evidence else None
+        if subject:
+            groups[(finding.rule_id, "", subject)] = [finding]
+        elif evidence is not None:
+            # A regex match quotes the whole line, which an unrelated edit changes.
+            matched = evidence.snippet if evidence.kind == "ast" else evidence.matched_pattern
+            groups[(finding.rule_id, evidence.file, matched)].append(finding)
+        else:
+            groups[(finding.rule_id, "", "")].append(finding)
+    return groups
+
+
+def _finding_text(finding: Finding) -> str:
+    text = f"{finding.rule_id}: {finding.title}"
+    if finding.entity_name or finding.entity_id or not finding.source_evidence:
+        return text
+    return f"{text} ({finding.source_evidence[0].location()})"
+
+
+def _compare_coverage(baseline: ScanResult, candidate: ScanResult) -> list[DriftChange]:
+    """Source files the baseline was analyzed in and the candidate was not.
+
+    Without this, breaking the syntax of a file removes every path in it and
+    the comparison reads as an improvement.
+    """
+    known = set(unanalyzed_code(baseline.inventory))
+    missed = set(unanalyzed_code(candidate.inventory))
+    analyzed = set(baseline.inventory.stats.files_read) - known
+    moved = {
+        PurePosixPath(file).name
+        for file in analyzed - set(candidate.inventory.stats.files_read) - missed
+    }
+    changes: list[DriftChange] = []
+    for file in sorted(missed - known):
+        lost = file in analyzed or PurePosixPath(file).name in moved
+        unparsed = file in candidate.inventory.stats.unparsed_files
+        reason = "has a syntax error" if unparsed else "is over the 2 MB limit or unreadable"
         changes.append(
             _change(
-                DriftKind.FINDING_RESOLVED,
-                Severity.INFO,
-                "Risk finding resolved",
-                f"{finding.rule_id}: {finding.title}",
-                before_id=finding.entity_id,
-                before_name=finding.entity_name,
-                before_evidence=finding.source_evidence,
-                details={"rule_id": finding.rule_id},
+                DriftKind.ANALYSIS_INCOMPLETE,
+                Severity.HIGH if lost else Severity.MEDIUM,
+                "Source file can no longer be analyzed" if lost else "New file not analyzed",
+                f"{file} {reason}, so paths from untrusted input to a tool were not looked "
+                "for in it. "
+                + (
+                    "The baseline version was analyzed; this is lost coverage, not a fix."
+                    if lost
+                    else "It is not in the baseline."
+                ),
+                after_name=file,
+                after_evidence=[
+                    Evidence(
+                        file=file,
+                        line_start=_error_line(candidate, file),
+                        line_end=_error_line(candidate, file),
+                        snippet="<not analyzed>",
+                        matched_pattern="parse-error" if unparsed else "file-not-read",
+                        confidence=1.0,
+                        kind="file",
+                    )
+                ],
+                details={"analyzed_in_baseline": lost},
             )
         )
     return changes
+
+
+def _error_line(result: ScanResult, file: str) -> int:
+    for error in result.inventory.stats.parse_errors:
+        if error.startswith(f"{file}:"):
+            line = error[len(file) + 1 :].split(":", 1)[0]
+            return max(int(line), 1) if line.isdigit() else 1
+    return 1
 
 
 def _change(
@@ -683,6 +956,7 @@ def _exposure_details(path: ExposurePath) -> dict[str, Any]:
 
 def _impact_details(path: ImpactPath) -> dict[str, Any]:
     return {
+        "path_class": path.path_class,
         "evidence_level": path.evidence_level,
         "impact_severity": (path.impact_severity or path.severity).value,
         "cross_file": path.cross_file,
@@ -712,6 +986,7 @@ def _impact_details(path: ImpactPath) -> dict[str, Any]:
                 "operation": item.operation,
                 "impact": item.impact,
                 "controlled_parameters": item.controlled_parameters,
+                "approval_required": item.approval_required,
             }
             for item in path.capabilities
         ],
@@ -732,6 +1007,23 @@ def _impact_signature(
             for item in path.capabilities
         )
     )
+
+
+def _approved(path: ImpactPath) -> set[tuple[str, str, str, tuple[str, ...]]]:
+    """The part of :func:`_impact_signature` that a person must approve."""
+    return set(
+        _impact_signature(
+            path.model_copy(
+                update={
+                    "capabilities": [item for item in path.capabilities if item.approval_required]
+                }
+            )
+        )
+    )
+
+
+def _tools_of(signature: set[tuple[str, str, str, tuple[str, ...]]]) -> str:
+    return ", ".join(sorted({item[0] for item in signature}))
 
 
 def _ai_relevant(entity: Entity) -> bool:
@@ -860,10 +1152,11 @@ def _compare_tools(
     return changes
 
 
-def _finding_key(finding: Finding) -> tuple[str, str]:
-    return (finding.rule_id, finding.entity_name or finding.entity_id or "")
-
-
 def _drift_finding(finding: Finding) -> bool:
     # These are represented more precisely by path-level changes.
-    return finding.rule_id not in {"AIBOM-PROMPT-004", "AIBOM-IMPACT-001"}
+    return finding.rule_id not in {
+        "AIBOM-PROMPT-004",
+        "AIBOM-IMPACT-001",
+        "AIBOM-IMPACT-002",
+        "AIBOM-IMPACT-003",
+    }

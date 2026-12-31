@@ -5,8 +5,10 @@
 `aibom diff` scans two revisions independently and reports what changed in
 behavior, not just in components. Its headline case: the component BOM is
 identical, yet a new untrusted → privileged prompt → bound tool path appeared.
-Paths are matched line-insensitively (prompt slot, then semantic key), so moved
-code is not reported as remove/add noise.
+Paths are matched line-insensitively (prompt slot, then semantic key for a sink
+that moved), so moved code is not reported as remove/add noise. Findings about a
+place in the code (a hardcoded secret, `trust_remote_code`) are matched by file
+and content, so a second one counts as new.
 
 ## Entry points
 
@@ -36,16 +38,26 @@ prompts/builder.py:8 → assistant/main.py:9 → tools/executor.py:16`), and
 A missing revision path is a clean error. An `unknown` evidence level never
 gates `--fail-on`.
 
+A file the baseline could analyze and the candidate cannot (syntax error, over
+the size cap) is an `analysis_incomplete` change at High. A new file that cannot
+be analyzed is Medium. The report then never says "boundary unchanged".
+
 ## Boundaries
 
 Comparing a revision with itself produces no changes. A rename or a line move
-is not a change. `potential` paths are capped at High.
+is not a change. Fixing one route while breaking another one is two changes,
+not none. Moving input from the instructions to the user message of the same
+agent, or adding an approval, is `impact_path_reduced` (Info); a wider tool set
+or another agent is still a new path. `potential` paths are capped at High.
 
 ## How to verify
 
 | Check | Proves |
 |---|---|
 | `pytest tests/test_drift.py tests/test_drift_identical_bom.py` | the matching and gating rules |
+| `pytest tests/test_silent_misses.py` | lost coverage, a second secret, and a swapped path all gate |
+| `pytest tests/test_injection_paths.py` | a tool added to a chat agent gates, and the recommended fix does not |
+| `pytest tests/test_sdk_tools.py` | the SDK's own shell tool gates when it is added, not when it starts asking |
 | smoke: `diff xfile-py-baseline xfile-py-candidate --fail-on high` | the CLI gate fires (exit 1) |
 | smoke: `diff baseline baseline --fail-on high` | no false drift (exit 0) |
 | smoke: `aibom demo` | the offline talk demo still runs end to end |
@@ -77,7 +89,10 @@ breaks the demo before anything else.
   ],
   "tests": [
     "tests/test_drift.py",
-    "tests/test_drift_identical_bom.py"
+    "tests/test_drift_identical_bom.py",
+    "tests/test_silent_misses.py",
+    "tests/test_injection_paths.py",
+    "tests/test_sdk_tools.py"
   ],
   "smoke": [
     {

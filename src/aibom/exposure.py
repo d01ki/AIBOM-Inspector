@@ -164,6 +164,32 @@ def build_exposure_paths(inventory: Inventory) -> list[ExposurePath]:
     return sorted(paths, key=lambda path: (not path.privileged, path.id))
 
 
+#: Sources a person or system other than the operator writes to.
+_REMOTE_SOURCES = {
+    "http_parameter",
+    "http_request",
+    "websocket_message",
+    "tool_input",
+    "event_input",
+}
+
+
+def remote_source(prompt: Prompt) -> str | None:
+    """The source of a user-controlled prompt that someone else can write to.
+
+    A command-line argument is the operator steering their own agent, so it is
+    not one.  Every recorded source counts, not only the first.
+    """
+    if prompt.user_controlled is not True:
+        return None
+    kinds = [
+        item.matched_pattern.removeprefix("prompt-source:")
+        for item in prompt.source_evidence
+        if item.kind == "source" and item.matched_pattern
+    ]
+    return next((kind for kind in kinds if kind in _REMOTE_SOURCES), None)
+
+
 def _sink_file(prompt: Prompt) -> str:
     for evidence in prompt.source_evidence:
         if evidence.kind == "sink":

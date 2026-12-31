@@ -80,7 +80,9 @@ and whether a revision introduced a new exposure while keeping the same parts.
   correlates untrusted privileged instructions with explicit `tools=[...]`
   bindings and follows model-controlled tool parameters into command execution,
   filesystem mutation, network egress, or external actions. Fixed operations,
-  unbound helpers, and undecorated functions are never reported as reachable
+  unbound helpers, and undecorated functions are never reported as reachable.
+  A remote user's message or external content sent to such an agent is reported
+  too, one severity step lower
 - **Reachability drift** — emits a critical `impact_path_added` when the
   component BOM is unchanged but a new trust-boundary path makes a powerful
   bound capability steerable
@@ -118,7 +120,7 @@ and whether a revision introduced a new exposure while keeping the same parts.
   against [OSV.dev](https://osv.dev); matching CVE/GHSA advisories become
   evidence-backed findings
 - **Deterministic risk rules** (TDR-001…012, AIBOM-PROMPT-004,
-  AIBOM-IMPACT-001) + a reproducible
+  AIBOM-IMPACT-001…003) + a reproducible
   0–100 security score over integrity / provenance / licensing / configuration
 - **Standard outputs** — CycloneDX 1.6 ML-BOM (validated against the official
   schema), SARIF 2.1.0 for GitHub Code Scanning, JSON inventory, self-contained
@@ -220,6 +222,9 @@ aibom scan . --sbom-author "Acme Security" --sbom-supplier "Acme Inc" \
   --sbom-lifecycle build -c aibom.cdx.json --minimum-elements elements.json
 aibom conformance aibom.cdx.json --fail-on-missing
 
+# fail when a source file could not be analyzed (syntax error, over 2 MB)
+aibom scan . --fail-on high --fail-on-incomplete
+
 # compare two revisions; fail when a new high-risk behavior appears
 aibom diff ./baseline ./candidate --output drift.json --fail-on high
 
@@ -246,6 +251,7 @@ rejected loudly so a typo can't silently weaken the policy.
 ```toml
 # aibom.toml — committed next to the code, one policy for every pipeline
 fail_on = "high"
+fail_on_incomplete = true               # a file that cannot be analyzed fails the scan
 min_confidence = 0.6
 disable_detectors = ["python.openai.ast"]
 ignore_rules = ["TDR-004", "OSV-*"]     # exact IDs or 'PREFIX-*' families
@@ -300,6 +306,8 @@ finding belongs to — it is not a claim of certification.
 | TDR-012 | AI package declared without a pinned version | LLM03 | Low | — |
 | AIBOM-PROMPT-004 | Untrusted input flows into system/developer instructions | LLM01 | High | — |
 | AIBOM-IMPACT-001 | Untrusted privileged instructions reach a directly bound tool whose model-controlled parameter flows into a high-impact operation | LLM01 + LLM06 | Critical–Medium | — |
+| AIBOM-IMPACT-002 | A remote user's message reaches an agent that directly binds such a tool | LLM01 + LLM06 | High–Low, Info when every call needs approval | — |
+| AIBOM-IMPACT-003 | An agent that directly binds such a tool also reads external content: a page-reading or web-search tool, or a URL the user chose | LLM01 + LLM06 | High–Low, Info when every call needs approval | — |
 | OSV-* | Known vulnerability in a pinned AI package (OSV.dev) | LLM03 | per advisory | ✔ (network) |
 
 LLM01 Prompt Injection · LLM02 Sensitive Information Disclosure ·
