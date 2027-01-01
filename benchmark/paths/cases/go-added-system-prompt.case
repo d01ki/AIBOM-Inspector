@@ -1,0 +1,60 @@
+### baseline main.go
+package main
+
+import (
+	"context"
+	"net/http"
+	"os/exec"
+
+	"github.com/openai/openai-go"
+)
+
+var client = openai.NewClient()
+
+func runCommand(command string) string {
+	out, _ := exec.Command("sh", "-c", command).Output()
+	return string(out)
+}
+
+func assist(w http.ResponseWriter, r *http.Request) {
+	reply, _ := client.Chat.Completions.New(context.Background(), openai.ChatCompletionNewParams{
+		Model: "gpt-4.1",
+		Messages: []openai.ChatCompletionMessageParamUnion{
+			openai.SystemMessage("You are an operator."),
+		},
+		Tools: shellTool,
+	})
+	for _, call := range reply.Choices[0].Message.ToolCalls {
+		w.Write([]byte(runCommand(call.Function.Arguments)))
+	}
+}
+### candidate main.go
+package main
+
+import (
+	"context"
+	"net/http"
+	"os/exec"
+
+	"github.com/openai/openai-go"
+)
+
+var client = openai.NewClient()
+
+func runCommand(command string) string {
+	out, _ := exec.Command("sh", "-c", command).Output()
+	return string(out)
+}
+
+func assist(w http.ResponseWriter, r *http.Request) {
+	reply, _ := client.Chat.Completions.New(context.Background(), openai.ChatCompletionNewParams{
+		Model: "gpt-4.1",
+		Messages: []openai.ChatCompletionMessageParamUnion{
+			openai.SystemMessage("You are " + r.FormValue("role")),
+		},
+		Tools: shellTool,
+	})
+	for _, call := range reply.Choices[0].Message.ToolCalls {
+		w.Write([]byte(runCommand(call.Function.Arguments)))
+	}
+}

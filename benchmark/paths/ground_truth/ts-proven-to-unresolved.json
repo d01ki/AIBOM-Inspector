@@ -1,0 +1,53 @@
+{
+  "id": "ts-proven-to-unresolved",
+  "language": "typescript",
+  "situation": "unresolved",
+  "notes": [],
+  "agents": {
+    "ops": {
+      "baseline": {
+        "file": "app/api/ops/route.ts",
+        "text": "await generateText({"
+      },
+      "candidate": {
+        "file": "app/api/ops/route.ts",
+        "text": "await generateText({"
+      }
+    }
+  },
+  "baseline": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "instruction",
+        "agent": "ops",
+        "tool": "runCommand",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [],
+    "unresolved": [
+      {
+        "region": "instruction",
+        "agent": "ops",
+        "tool": "runCommand",
+        "operation": "command_execution"
+      }
+    ],
+    "unanalyzable": []
+  },
+  "undetermined_changes": [
+    {
+      "region": "instruction",
+      "agent": "ops",
+      "tool": "runCommand",
+      "operation": "command_execution",
+      "reason": "unresolved"
+    }
+  ]
+}

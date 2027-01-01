@@ -1,0 +1,42 @@
+### baseline app.py
+import subprocess
+
+from agents import Agent, Runner, function_tool
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@function_tool
+def run_command(command: str) -> str:
+    return subprocess.run(command, shell=True, capture_output=True, text=True).stdout
+
+
+ops = Agent(name="ops", instructions="Operate the host.", tools=[run_command])
+triage = Agent(name="triage", instructions="Route the request.")
+
+
+@app.post("/help")
+async def help_(message: str) -> dict:
+    return {"answer": (await Runner.run(triage, message)).final_output}
+### candidate app.py
+import subprocess
+
+from agents import Agent, Runner, function_tool
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@function_tool
+def run_command(command: str) -> str:
+    return subprocess.run(command, shell=True, capture_output=True, text=True).stdout
+
+
+ops = Agent(name="ops", instructions="Operate the host.", tools=[run_command])
+triage = Agent(name="triage", instructions="Route the request.", handoffs=[ops])
+
+
+@app.post("/help")
+async def help_(message: str) -> dict:
+    return {"answer": (await Runner.run(triage, message)).final_output}

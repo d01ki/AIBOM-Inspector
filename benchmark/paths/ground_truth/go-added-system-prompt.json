@@ -1,0 +1,41 @@
+{
+  "id": "go-added-system-prompt",
+  "language": "go",
+  "situation": "added",
+  "notes": [
+    "Path analysis covers Python and JavaScript/TypeScript only. The path is real and is counted as not evaluated."
+  ],
+  "agents": {
+    "assist": {
+      "baseline": {
+        "file": "main.go",
+        "text": "client.Chat.Completions.New("
+      },
+      "candidate": {
+        "file": "main.go",
+        "text": "client.Chat.Completions.New("
+      }
+    }
+  },
+  "scope": "out_of_scope",
+  "baseline": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "instruction",
+        "agent": "assist",
+        "tool": "runCommand",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

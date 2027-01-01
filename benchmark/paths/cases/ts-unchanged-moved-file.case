@@ -1,0 +1,58 @@
+### baseline app/api/ops/route.ts
+import { answer } from '../../../lib/agent';
+
+export async function POST(request: Request): Promise<Response> {
+  const { summary } = await request.json();
+  return Response.json({ text: await answer(summary) });
+}
+### baseline lib/tools.ts
+import { execSync } from 'node:child_process';
+
+import { tool } from 'ai';
+import { z } from 'zod';
+
+export const runCommand = tool({
+  description: 'Run a command.',
+  inputSchema: z.object({ command: z.string() }),
+  execute: async ({ command }) => execSync(command, { encoding: 'utf8' }),
+});
+### baseline lib/agent.ts
+import { openai } from '@ai-sdk/openai';
+import { generateText } from 'ai';
+
+import { runCommand } from './tools';
+
+export async function answer(summary: string): Promise<string> {
+  const result = await generateText({
+    model: openai('gpt-4.1'),
+    system: `Handle this ticket: ${summary}`,
+    prompt: 'Work on the ticket.',
+    tools: { runCommand },
+  });
+  return result.text;
+}
+### candidate app/api/ops/route.ts
+import { answer } from '../../../lib/desk';
+
+export async function POST(request: Request): Promise<Response> {
+  const { summary } = await request.json();
+  return Response.json({ text: await answer(summary) });
+}
+### candidate lib/desk.ts
+// The support desk.
+
+import { openai } from '@ai-sdk/openai';
+import { generateText } from 'ai';
+
+import { runCommand } from './tools';
+
+export async function answer(summary: string): Promise<string> {
+  const result = await generateText({
+    model: openai('gpt-4.1'),
+    system: `Handle this ticket: ${summary}`,
+    prompt: 'Work on the ticket.',
+    tools: { runCommand },
+  });
+  return result.text;
+}
+### delete lib/agent.ts

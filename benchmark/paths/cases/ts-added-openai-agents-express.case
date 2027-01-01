@@ -1,0 +1,52 @@
+### baseline server.ts
+import { execSync } from 'node:child_process';
+
+import { Agent, run, tool } from '@openai/agents';
+import express from 'express';
+import { z } from 'zod';
+
+const app = express();
+app.use(express.json());
+
+const runCommand = tool({
+  name: 'run_command',
+  description: 'Run a command.',
+  parameters: z.object({ command: z.string() }),
+  execute: async ({ command }) => execSync(command, { encoding: 'utf8' }),
+});
+
+app.post('/assist', async (req, res) => {
+  const agent = new Agent({
+    name: 'assist',
+    instructions: 'You are an operator.',
+    tools: [runCommand],
+  });
+  const result = await run(agent, 'Check the host.');
+  res.json({ text: result.finalOutput });
+});
+### candidate server.ts
+import { execSync } from 'node:child_process';
+
+import { Agent, run, tool } from '@openai/agents';
+import express from 'express';
+import { z } from 'zod';
+
+const app = express();
+app.use(express.json());
+
+const runCommand = tool({
+  name: 'run_command',
+  description: 'Run a command.',
+  parameters: z.object({ command: z.string() }),
+  execute: async ({ command }) => execSync(command, { encoding: 'utf8' }),
+});
+
+app.post('/assist', async (req, res) => {
+  const agent = new Agent({
+    name: 'assist',
+    instructions: 'You are ' + req.body.role,
+    tools: [runCommand],
+  });
+  const result = await run(agent, 'Check the host.');
+  res.json({ text: result.finalOutput });
+});

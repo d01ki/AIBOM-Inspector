@@ -1,0 +1,46 @@
+### baseline app.py
+import sqlite3
+import subprocess
+
+from agents import Agent, Runner, function_tool
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@function_tool
+def run_command(command: str) -> str:
+    return subprocess.run(command, shell=True, capture_output=True, text=True).stdout
+
+
+def stored_policy() -> str:
+    return sqlite3.connect("app.db").execute("SELECT text FROM policy").fetchone()[0]
+
+
+@app.post("/chat")
+async def chat() -> dict:
+    agent = Agent(name="policy", instructions="Be careful.", tools=[run_command])
+    return {"answer": (await Runner.run(agent, "Begin.")).final_output}
+### candidate app.py
+import sqlite3
+import subprocess
+
+from agents import Agent, Runner, function_tool
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@function_tool
+def run_command(command: str) -> str:
+    return subprocess.run(command, shell=True, capture_output=True, text=True).stdout
+
+
+def stored_policy() -> str:
+    return sqlite3.connect("app.db").execute("SELECT text FROM policy").fetchone()[0]
+
+
+@app.post("/chat")
+async def chat() -> dict:
+    agent = Agent(name="policy", instructions=stored_policy(), tools=[run_command])
+    return {"answer": (await Runner.run(agent, "Begin.")).final_output}

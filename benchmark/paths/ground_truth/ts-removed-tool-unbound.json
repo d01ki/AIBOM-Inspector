@@ -1,0 +1,38 @@
+{
+  "id": "ts-removed-tool-unbound",
+  "language": "typescript",
+  "situation": "removed",
+  "notes": [],
+  "agents": {
+    "ops": {
+      "baseline": {
+        "file": "app/api/ops/route.ts",
+        "text": "await generateText({"
+      },
+      "candidate": {
+        "file": "app/api/ops/route.ts",
+        "text": "await generateText({"
+      }
+    }
+  },
+  "baseline": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "user_message",
+        "agent": "ops",
+        "tool": "runCommand",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

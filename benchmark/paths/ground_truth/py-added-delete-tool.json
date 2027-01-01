@@ -1,0 +1,40 @@
+{
+  "id": "py-added-delete-tool",
+  "language": "python",
+  "situation": "added",
+  "notes": [
+    "The tool is defined in both revisions; only the binding is new."
+  ],
+  "agents": {
+    "chat": {
+      "baseline": {
+        "file": "app.py",
+        "text": "Agent("
+      },
+      "candidate": {
+        "file": "app.py",
+        "text": "Agent("
+      }
+    }
+  },
+  "baseline": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "user_message",
+        "agent": "chat",
+        "tool": "remove_workspace",
+        "operation": "destructive_filesystem",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

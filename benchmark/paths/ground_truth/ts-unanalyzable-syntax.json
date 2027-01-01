@@ -1,0 +1,50 @@
+{
+  "id": "ts-unanalyzable-syntax",
+  "language": "typescript",
+  "situation": "unanalyzable",
+  "notes": [
+    "Two closing brackets are missing in the candidate; the TypeScript compiler rejects the file."
+  ],
+  "agents": {
+    "ops": {
+      "baseline": {
+        "file": "app/api/ops/route.ts",
+        "text": "await generateText({"
+      },
+      "candidate": {
+        "file": "app/api/ops/route.ts",
+        "text": "await generateText({"
+      }
+    }
+  },
+  "baseline": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "instruction",
+        "agent": "ops",
+        "tool": "runCommand",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": [
+      "app/api/ops/route.ts"
+    ]
+  },
+  "undetermined_changes": [
+    {
+      "region": "instruction",
+      "agent": "ops",
+      "tool": "runCommand",
+      "operation": "command_execution",
+      "reason": "unanalyzable"
+    }
+  ]
+}

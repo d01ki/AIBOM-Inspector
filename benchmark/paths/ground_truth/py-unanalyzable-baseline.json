@@ -1,0 +1,50 @@
+{
+  "id": "py-unanalyzable-baseline",
+  "language": "python",
+  "situation": "unanalyzable",
+  "notes": [
+    "The path exists in the candidate. Whether it is new cannot be read from the baseline."
+  ],
+  "agents": {
+    "ops": {
+      "baseline": {
+        "file": "ops.py",
+        "text": "Agent("
+      },
+      "candidate": {
+        "file": "ops.py",
+        "text": "Agent("
+      }
+    }
+  },
+  "baseline": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": [
+      "ops.py"
+    ]
+  },
+  "candidate": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "instruction",
+        "agent": "ops",
+        "tool": "run_command",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": [
+    {
+      "region": "instruction",
+      "agent": "ops",
+      "tool": "run_command",
+      "operation": "command_execution",
+      "reason": "unanalyzable"
+    }
+  ]
+}

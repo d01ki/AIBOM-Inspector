@@ -1,0 +1,46 @@
+### baseline app/api/ops/route.ts
+import { execSync } from 'node:child_process';
+
+import { openai } from '@ai-sdk/openai';
+import { convertToModelMessages, streamText, tool } from 'ai';
+import { z } from 'zod';
+
+const runCommand = tool({
+  description: 'Run a command.',
+  inputSchema: z.object({ command: z.string() }),
+  execute: async ({ command }) => execSync(command, { encoding: 'utf8' }),
+});
+
+export async function POST(request: Request): Promise<Response> {
+  const { messages } = await request.json();
+  const result = streamText({
+    model: openai('gpt-4.1'),
+    system: 'You are an operator.',
+    messages: convertToModelMessages(messages),
+    tools: {  },
+  });
+  return result.toUIMessageStreamResponse();
+}
+### candidate app/api/ops/route.ts
+import { execSync } from 'node:child_process';
+
+import { openai } from '@ai-sdk/openai';
+import { convertToModelMessages, streamText, tool } from 'ai';
+import { z } from 'zod';
+
+const runCommand = tool({
+  description: 'Run a command.',
+  inputSchema: z.object({ command: z.string() }),
+  execute: async ({ command }) => execSync(command, { encoding: 'utf8' }),
+});
+
+export async function POST(request: Request): Promise<Response> {
+  const { messages } = await request.json();
+  const result = streamText({
+    model: openai('gpt-4.1'),
+    system: 'You are an operator.',
+    messages: convertToModelMessages(messages),
+    tools: { runCommand },
+  });
+  return result.toUIMessageStreamResponse();
+}

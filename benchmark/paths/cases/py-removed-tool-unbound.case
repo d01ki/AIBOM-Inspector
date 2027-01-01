@@ -1,0 +1,40 @@
+### baseline app.py
+import subprocess
+
+from agents import Agent, Runner, function_tool
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@function_tool
+def run_command(command: str) -> str:
+    return subprocess.run(command, shell=True, capture_output=True, text=True).stdout
+
+
+agent = Agent(name="desk", instructions="Answer questions.", tools=[run_command])
+
+
+@app.post("/chat")
+async def chat(message: str) -> dict:
+    return {"answer": (await Runner.run(agent, message)).final_output}
+### candidate app.py
+import subprocess
+
+from agents import Agent, Runner, function_tool
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@function_tool
+def run_command(command: str) -> str:
+    return subprocess.run(command, shell=True, capture_output=True, text=True).stdout
+
+
+agent = Agent(name="desk", instructions="Answer questions.", tools=[])
+
+
+@app.post("/chat")
+async def chat(message: str) -> dict:
+    return {"answer": (await Runner.run(agent, message)).final_output}

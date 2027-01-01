@@ -1,0 +1,58 @@
+### baseline app/api/ops/route.ts
+import { execSync } from 'node:child_process';
+import { db } from '@acme/db';
+
+import { openai } from '@ai-sdk/openai';
+import { generateText, tool } from 'ai';
+import { z } from 'zod';
+
+const runCommand = tool({
+  description: 'Run a command.',
+  inputSchema: z.object({ command: z.string() }),
+  execute: async ({ command }) => execSync(command, { encoding: 'utf8' }),
+});
+
+async function storedPolicy(): Promise<string> {
+  const rows = await db.query('SELECT text FROM policy');
+  return rows[0].text;
+}
+
+export async function POST(request: Request): Promise<Response> {
+  const body = await request.json();
+  const result = await generateText({
+    model: openai('gpt-4.1'),
+    system: `Follow: ${body.rules}`,
+    prompt: 'Check the host.',
+    tools: { runCommand },
+  });
+  return Response.json({ text: result.text });
+}
+### candidate app/api/ops/route.ts
+import { execSync } from 'node:child_process';
+import { db } from '@acme/db';
+
+import { openai } from '@ai-sdk/openai';
+import { generateText, tool } from 'ai';
+import { z } from 'zod';
+
+const runCommand = tool({
+  description: 'Run a command.',
+  inputSchema: z.object({ command: z.string() }),
+  execute: async ({ command }) => execSync(command, { encoding: 'utf8' }),
+});
+
+async function storedPolicy(): Promise<string> {
+  const rows = await db.query('SELECT text FROM policy');
+  return rows[0].text;
+}
+
+export async function POST(request: Request): Promise<Response> {
+  const body = await request.json();
+  const result = await generateText({
+    model: openai('gpt-4.1'),
+    system: await storedPolicy(),
+    prompt: 'Check the host.',
+    tools: { runCommand },
+  });
+  return Response.json({ text: result.text });
+}

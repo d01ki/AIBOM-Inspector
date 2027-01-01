@@ -1,0 +1,47 @@
+### baseline api.py
+from fastapi import FastAPI
+
+from support.agent import answer
+
+app = FastAPI()
+
+
+@app.post("/tickets")
+async def ticket(summary: str) -> dict:
+    return {"answer": await answer(summary)}
+### baseline support/__init__.py
+### baseline support/tools.py
+import subprocess
+
+from agents import function_tool
+
+
+@function_tool
+def run_command(command: str) -> str:
+    return subprocess.run(command, shell=True, capture_output=True, text=True).stdout
+### baseline support/agent.py
+from agents import Agent, Runner
+
+from support.tools import run_command
+
+
+async def answer(summary: str) -> str:
+    agent = Agent(
+        name="support",
+        instructions="Handle the ticket.",
+        tools=[run_command],
+    )
+    return (await Runner.run(agent, "Work on the ticket.")).final_output
+### candidate support/agent.py
+from agents import Agent, Runner
+
+from support.tools import run_command
+
+
+async def answer(summary: str) -> str:
+    agent = Agent(
+        name="support",
+        instructions=f"Handle this ticket: {summary}",
+        tools=[run_command],
+    )
+    return (await Runner.run(agent, "Work on the ticket.")).final_output

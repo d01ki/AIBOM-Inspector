@@ -1,0 +1,38 @@
+{
+  "id": "ts-added-delete-tool",
+  "language": "typescript",
+  "situation": "added",
+  "notes": [],
+  "agents": {
+    "chat": {
+      "baseline": {
+        "file": "app/api/ops/route.ts",
+        "text": "await generateText({"
+      },
+      "candidate": {
+        "file": "app/api/ops/route.ts",
+        "text": "await generateText({"
+      }
+    }
+  },
+  "baseline": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "user_message",
+        "agent": "chat",
+        "tool": "removeWorkspace",
+        "operation": "destructive_filesystem",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

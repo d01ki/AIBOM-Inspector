@@ -1,0 +1,40 @@
+{
+  "id": "py-added-through-package",
+  "language": "python",
+  "situation": "added",
+  "notes": [
+    "What enrich() returns is not visible, so the path is potential, not proven."
+  ],
+  "agents": {
+    "topic": {
+      "baseline": {
+        "file": "app.py",
+        "text": "Agent("
+      },
+      "candidate": {
+        "file": "app.py",
+        "text": "Agent("
+      }
+    }
+  },
+  "baseline": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "instruction",
+        "agent": "topic",
+        "tool": "run_command",
+        "operation": "command_execution",
+        "evidence": "potential"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

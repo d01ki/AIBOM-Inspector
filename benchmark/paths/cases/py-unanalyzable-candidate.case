@@ -1,0 +1,76 @@
+### baseline ops.py
+import subprocess
+
+from agents import Agent, Runner, function_tool
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@function_tool
+def run_command(command: str) -> str:
+    return subprocess.run(command, shell=True, capture_output=True, text=True).stdout
+
+
+@app.post("/ops")
+async def run_ops(task: str) -> dict:
+    agent = Agent(name="ops", instructions=f"Do this: {task}", tools=[run_command])
+    return {"answer": (await Runner.run(agent, "Begin.")).final_output}
+### baseline desk.py
+import subprocess
+
+from agents import Agent, Runner, function_tool
+from fastapi import FastAPI
+
+app = FastAPI(title='second')
+
+
+@function_tool
+def run_command(command: str) -> str:
+    return subprocess.run(command, shell=True, capture_output=True, text=True).stdout
+
+
+agent = Agent(name="desk", instructions="Answer questions.", tools=[])
+
+
+@app.post("/desk")
+async def desk(message: str) -> dict:
+    return {"answer": (await Runner.run(agent, message)).final_output}
+### candidate ops.py
+import subprocess
+
+from agents import Agent, Runner, function_tool
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@function_tool
+def run_command(command: str) -> str:
+    return subprocess.run(command, shell=True, capture_output=True, text=True).stdout
+
+
+@app.post("/ops")
+async def run_ops(task: str) -> dict:
+    agent = Agent(name="ops", instructions=f"Do this: {task}", tools=[run_command])
+    return {"answer": (await Runner.run(agent, "Begin.").final_output}
+### candidate desk.py
+import subprocess
+
+from agents import Agent, Runner, function_tool
+from fastapi import FastAPI
+
+app = FastAPI(title='second')
+
+
+@function_tool
+def run_command(command: str) -> str:
+    return subprocess.run(command, shell=True, capture_output=True, text=True).stdout
+
+
+agent = Agent(name="desk", instructions="Answer questions.", tools=[run_command])
+
+
+@app.post("/desk")
+async def desk(message: str) -> dict:
+    return {"answer": (await Runner.run(agent, message)).final_output}

@@ -1,0 +1,55 @@
+{
+  "id": "py-proven-to-unresolved",
+  "language": "python",
+  "situation": "unresolved",
+  "notes": [
+    "The request no longer goes in directly, but whether the stored text comes from a user is unknown, so the path is not shown to be gone."
+  ],
+  "agents": {
+    "policy": {
+      "baseline": {
+        "file": "app.py",
+        "text": "Agent("
+      },
+      "candidate": {
+        "file": "app.py",
+        "text": "Agent("
+      }
+    }
+  },
+  "baseline": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "instruction",
+        "agent": "policy",
+        "tool": "run_command",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [],
+    "unresolved": [
+      {
+        "region": "instruction",
+        "agent": "policy",
+        "tool": "run_command",
+        "operation": "command_execution"
+      }
+    ],
+    "unanalyzable": []
+  },
+  "undetermined_changes": [
+    {
+      "region": "instruction",
+      "agent": "policy",
+      "tool": "run_command",
+      "operation": "command_execution",
+      "reason": "unresolved"
+    }
+  ]
+}

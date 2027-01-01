@@ -1,0 +1,38 @@
+{
+  "id": "py-added-langchain-system-prompt",
+  "language": "python",
+  "situation": "added",
+  "notes": [],
+  "agents": {
+    "operator": {
+      "baseline": {
+        "file": "app.py",
+        "text": "create_agent(\n"
+      },
+      "candidate": {
+        "file": "app.py",
+        "text": "create_agent(\n"
+      }
+    }
+  },
+  "baseline": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "instruction",
+        "agent": "operator",
+        "tool": "run_command",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

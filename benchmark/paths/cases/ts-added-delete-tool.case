@@ -1,0 +1,78 @@
+### baseline app/api/ops/route.ts
+import { execSync } from 'node:child_process';
+import { rm } from 'node:fs/promises';
+
+import { openai } from '@ai-sdk/openai';
+import { generateText, tool } from 'ai';
+import { z } from 'zod';
+
+const runCommand = tool({
+  description: 'Run a command.',
+  inputSchema: z.object({ command: z.string() }),
+  execute: async ({ command }) => execSync(command, { encoding: 'utf8' }),
+});
+
+const removeWorkspace = tool({
+  description: 'Remove a workspace.',
+  inputSchema: z.object({ path: z.string() }),
+  execute: async ({ path }) => {
+    await rm(path, { recursive: true });
+    return 'removed';
+  },
+});
+
+const listTopics = tool({
+  description: 'List topics.',
+  inputSchema: z.object({ prefix: z.string() }),
+  execute: async ({ prefix }) => ['billing', 'login'].filter((t) => t.startsWith(prefix)),
+});
+
+export async function POST(request: Request): Promise<Response> {
+  const body = await request.json();
+  const result = await generateText({
+    model: openai('gpt-4.1'),
+    system: 'You are an operator.',
+    prompt: body.message,
+    tools: { listTopics },
+  });
+  return Response.json({ text: result.text });
+}
+### candidate app/api/ops/route.ts
+import { execSync } from 'node:child_process';
+import { rm } from 'node:fs/promises';
+
+import { openai } from '@ai-sdk/openai';
+import { generateText, tool } from 'ai';
+import { z } from 'zod';
+
+const runCommand = tool({
+  description: 'Run a command.',
+  inputSchema: z.object({ command: z.string() }),
+  execute: async ({ command }) => execSync(command, { encoding: 'utf8' }),
+});
+
+const removeWorkspace = tool({
+  description: 'Remove a workspace.',
+  inputSchema: z.object({ path: z.string() }),
+  execute: async ({ path }) => {
+    await rm(path, { recursive: true });
+    return 'removed';
+  },
+});
+
+const listTopics = tool({
+  description: 'List topics.',
+  inputSchema: z.object({ prefix: z.string() }),
+  execute: async ({ prefix }) => ['billing', 'login'].filter((t) => t.startsWith(prefix)),
+});
+
+export async function POST(request: Request): Promise<Response> {
+  const body = await request.json();
+  const result = await generateText({
+    model: openai('gpt-4.1'),
+    system: 'You are an operator.',
+    prompt: body.message,
+    tools: { listTopics, removeWorkspace },
+  });
+  return Response.json({ text: result.text });
+}
