@@ -13,10 +13,15 @@ import hashlib
 import re
 from collections import Counter, defaultdict
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
 
 from aibom.collectors.base import Collector
 from aibom.collectors.walk import repo_files
+from aibom.credentials import (
+    has_secret_assignment,
+    is_provider_key,
+    is_secret_literal,
+    provider_keys,
+)
 from aibom.detectors.base import ScanContext
 from aibom.detectors.javascript.parser import JsModule, parse_javascript
 from aibom.detectors.project import ProjectIndex
@@ -26,13 +31,6 @@ from aibom.detectors.python.parser import (
     parse_python,
 )
 from aibom.detectors.registry import DetectorRegistry, default_registry
-from aibom.detectors.secrets import (
-    has_secret_assignment,
-    is_provider_key,
-    is_secret_literal,
-    provider_keys,
-    redact,
-)
 from aibom.inventory import Inventory
 from aibom.model_facts import describe_weight_file
 from aibom.models.analysis import (
@@ -54,6 +52,7 @@ from aibom.models.entities import (
 from aibom.models.evidence import Evidence
 from aibom.models.model_facts import is_commit, model_reference
 from aibom.models.signals import RiskSignal
+from aibom.redaction import safe_endpoint
 from aibom.tools import link_tools
 
 # Text files worth reading line-by-line.
@@ -591,7 +590,7 @@ class RepoCollector(Collector):
         """Detect non-entity risk signals (trust_remote_code, hardcoded secrets)."""
 
         def signal(kind: str, pattern: str, conf: float, detail: str | None = None) -> None:
-            safe_snippet = _redact_secret_literals(line)
+            safe_snippet = line
             inventory.add_signal(
                 RiskSignal(
                     kind=kind,
@@ -739,7 +738,7 @@ class RepoCollector(Collector):
                 file=rel,
                 line_start=lineno,
                 line_end=lineno,
-                snippet=_redact_secret_literals(snippet).strip()[:200],
+                snippet=snippet.strip()[:200],
                 matched_pattern=pattern,
                 confidence=conf,
                 detector_id="legacy.regex",
@@ -843,7 +842,7 @@ class RepoCollector(Collector):
                     )
                 )
         for m in _RE_BASE_URL.finditer(line if detect_base_urls else ""):
-            sanitized_endpoint = _sanitize_endpoint(m.group(1))
+            sanitized_endpoint = safe_endpoint(m.group(1))
             if sanitized_endpoint is None:
                 continue
             found.append(
@@ -936,7 +935,7 @@ class RepoCollector(Collector):
                             file=rel,
                             line_start=lineno,
                             line_end=lineno,
-                            snippet=_redact_secret_literals(snippet[:200]),
+                            snippet=snippet[:200],
                             matched_pattern="from_pretrained",
                             confidence=0.95,
                             detector_id="legacy.regex",
@@ -1096,28 +1095,3 @@ def _sha(text: str) -> str:
     be a complete digest a consumer can recompute — never a truncation.
     """
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _redact_secret_literals(text: str) -> str:
-    """Remove likely credential values before evidence leaves the scanner."""
-    redacted = redact(text)
-
-    def sanitize_url(match: re.Match[str]) -> str:
-        return _sanitize_endpoint(match.group(0)) or "<redacted-url>"
-
-    return _RE_URL.sub(sanitize_url, redacted)
-
-
-def _sanitize_endpoint(value: str) -> str | None:
-    """Keep endpoint identity while dropping credentials, query, and fragment."""
-    parsed = urlsplit(value)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        return None
-    host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
-    try:
-        port = parsed.port
-    except ValueError:
-        return None
-    if port is not None:
-        host = f"{host}:{port}"
-    return urlunsplit((parsed.scheme, host, parsed.path, "", ""))

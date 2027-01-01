@@ -37,6 +37,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from aibom.detectors.flow import is_potential
+from aibom.identity import series_id
 from aibom.inventory import Inventory, dependencies_resolved
 from aibom.model_facts import fixed_version
 from aibom.models.analysis import Reachability
@@ -160,7 +161,8 @@ _GENERATION_PROPS = {"aibom:scan_created_at", "aibom:run_id"}
 
 def _series(inventory: Inventory) -> str:
     """One serial for every BOM of a target, for a caller that counts versions."""
-    return f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, inventory.metadata.target)}"
+    meta = inventory.metadata
+    return f"urn:uuid:{meta.series_id or series_id(meta.target)}"
 
 
 def _serial_number(doc: dict[str, Any]) -> str:

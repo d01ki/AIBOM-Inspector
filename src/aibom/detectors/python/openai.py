@@ -14,13 +14,13 @@ from aibom.detectors.python.common import (
     require_python,
     resolve_argument,
     root_name,
-    safe_endpoint,
     service_entity,
 )
 from aibom.detectors.python.parser import PythonModule
 from aibom.detectors.python.prompt_flow import imported_client_provider
 from aibom.detectors.python.value_resolver import ValueResolver
 from aibom.detectors.result import Detection
+from aibom.redaction import safe_endpoint
 
 _ROOTS = {"openai", "langchain_openai"}
 _CONSTRUCTORS = {

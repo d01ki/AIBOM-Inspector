@@ -23,7 +23,7 @@ import json
 from collections import defaultdict
 from collections.abc import Iterable
 from typing import Any
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from aibom.inventory import Inventory
 from aibom.models.analysis import ValueResolution
@@ -36,6 +36,11 @@ _VOLATILE = {"downloads", "last_modified"}
 
 def new_run_id() -> str:
     return f"run:{uuid4().hex}"
+
+
+def series_id(target: str) -> str:
+    """One id for every scan of a target: a URL, or an absolute path."""
+    return str(uuid5(NAMESPACE_URL, target))
 
 
 def assign_ids(inventory: Inventory) -> None:

@@ -629,3 +629,26 @@ workflow `release.yml`, environment `pypi`. Then push a tag:
 ```bash
 git tag v0.1.0 && git push origin v0.1.0   # builds, twine-checks, and publishes
 ```
+
+## What a report does not contain
+
+Reports are made to be shared, so every output (terminal, JSON, CycloneDX,
+SARIF, HTML, Web API) leaves out the following. There is no option to turn this
+off; the source is at the `file:line` of the evidence.
+
+| Left out | Shown instead |
+|---|---|
+| provider keys, tokens, and values assigned to a credential name | `<redacted>` |
+| logins in URLs of any scheme, including `git+https://` in manifests and lockfiles | the URL without them |
+| prompts and other sentences in quoted source | `<text omitted>`; the prompt is identified by its SHA-256 |
+| the path of a scanned directory | its name, such as `my-app` |
+
+```console
+$ aibom scan ./my-app -o inventory.json
+# "target": "my-app"
+# "snippet": "Agent(name=\"ops\", instructions=\"<text omitted>\", tools=[run])"
+```
+
+`metadata.series_id` is the same for every scan of one directory or URL, and
+tells apart two directories with the same name. A rejected API request (422)
+names the wrong field without repeating its value.

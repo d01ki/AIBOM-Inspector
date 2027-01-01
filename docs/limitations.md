@@ -288,3 +288,12 @@ claim.
   accuracy*. Verdict accuracy is not measured on external repositories.
 - The symlink-escape test is skipped on Windows hosts without symlink
   privilege; the containment check itself is platform-independent.
+
+## Confidential text in reports
+
+Redaction works on patterns. It can miss a credential in a form it does not know
+that is assigned to a neutral name (`x = "..."`), and a quoted text of one or two
+words that is not assigned to a prompt-like name. Names are kept, since they are
+what the inventory is about: files, models, agents, tools, packages, and hosts.
+A prompt is identified by an unsalted SHA-256, so somebody who already has a
+text can confirm that it is the one in use. Read a report before publishing it.

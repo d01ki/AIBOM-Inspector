@@ -42,7 +42,12 @@ class ScanMetadata(BaseModel):
 
     tool: str = "aibom"
     tool_version: str
-    target: str
+    target: str = Field(description="Repository URL, or the name of the scanned directory.")
+    series_id: str | None = Field(
+        default=None,
+        description="Same for every scan of one target. Tells apart two directories of the "
+        "same name without naming their path.",
+    )
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     run_id: str | None = Field(
         default=None, description="This execution; random, unlike every other id."

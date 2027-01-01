@@ -10,8 +10,9 @@ from __future__ import annotations
 import hashlib
 import re
 from enum import Enum
+from typing import Any
 
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 from aibom.models.analysis import (
     ConfidenceFactors,
@@ -22,6 +23,7 @@ from aibom.models.analysis import (
 )
 from aibom.models.evidence import Evidence
 from aibom.models.model_facts import ModelFact, ModelReference, VersionKind
+from aibom.redaction import redact_urls
 
 _RE_HF_REPO_ID = re.compile(r"[A-Za-z0-9][\w\-.]*/[\w\-.]+", re.ASCII)
 
@@ -103,6 +105,12 @@ class Entity(BaseModel):
         description="Set when another provider's component of the same name was seen first; "
         "part of `id` then, so that the two do not share one.",
     )
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _without_url_credentials(cls, value: Any) -> Any:
+        """A version, a registry or a name may be a URL that carries a login."""
+        return redact_urls(value) if isinstance(value, str) else value
 
     @computed_field  # type: ignore[prop-decorator]
     @property

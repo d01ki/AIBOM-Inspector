@@ -18,13 +18,14 @@ from aibom.collectors.lockfiles import LockfileCollector
 from aibom.collectors.repo import RepoCollector
 from aibom.config import ignored
 from aibom.coverage import analysis_coverage
-from aibom.identity import assign_ids, new_run_id
+from aibom.identity import assign_ids, new_run_id, series_id
 from aibom.inventory import Inventory, ScanMetadata
 from aibom.linking import link_components
 from aibom.model_facts import finalize_models
 from aibom.models.findings import Finding, SecurityScore
 from aibom.policy import production_view
 from aibom.provenance import read_commit, source_url_template
+from aibom.redaction import target_label
 from aibom.resolvers.huggingface import HFClient, HuggingFaceResolver
 from aibom.risk.engine import evaluate as evaluate_risk
 from aibom.risk.engine import order_findings
@@ -81,7 +82,8 @@ def run_scan(
     inventory = Inventory(
         metadata=ScanMetadata(
             tool_version=__version__,
-            target=display_target or str(Path(target).resolve()),
+            target=target_label(display_target or target),
+            series_id=series_id(display_target or str(Path(target).resolve())),
             run_id=new_run_id(),
             ref=ref,
             commit=commit,

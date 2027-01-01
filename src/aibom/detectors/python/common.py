@@ -5,12 +5,11 @@ from __future__ import annotations
 import ast
 import re
 from dataclasses import dataclass
-from urllib.parse import urlsplit, urlunsplit
 
+from aibom.credentials import PROVIDER_KEY
 from aibom.detectors.base import ScanContext
 from aibom.detectors.python.parser import PythonModule
 from aibom.detectors.python.value_resolver import ResolvedValue, ValueResolver
-from aibom.detectors.secrets import PROVIDER_KEY, redact
 from aibom.models.analysis import (
     ConfidenceFactors,
     Reachability,
@@ -51,7 +50,7 @@ def evidence(
         line_end=line_end,
         column_start=column_start,
         column_end=raw_end,
-        snippet=_redact_evidence_snippet(module.source_segment(node)),
+        snippet=module.source_segment(node),
         matched_pattern=pattern,
         confidence=confidence,
         detector_id=detector_id,
@@ -330,23 +329,6 @@ def revision_value(call: ast.Call, resolver: ValueResolver) -> RequestedRevision
     return RequestedRevision(None if resolved.value is None else str(resolved.value))
 
 
-def safe_endpoint(value: object | None) -> str | None:
-    """Return an HTTP(S) endpoint without credentials, query, or fragment."""
-    if not isinstance(value, str):
-        return None
-    parsed = urlsplit(value)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        return None
-    host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
-    try:
-        port = parsed.port
-    except ValueError:
-        return None
-    if port is not None:
-        host = f"{host}:{port}"
-    return urlunsplit((parsed.scheme, host, parsed.path, "", ""))
-
-
 def require_python(context: ScanContext) -> PythonModule:
     if context.python is None:
         raise ValueError("Python detector received an unparsed context")
@@ -364,12 +346,3 @@ def _looks_sensitive(value: str) -> bool:
     # Long, whitespace-free opaque values are more likely credentials than
     # provider model IDs. Slashes/dots/hyphens keep normal model names visible.
     return len(stripped) >= 48 and stripped.isalnum()
-
-
-def _redact_evidence_snippet(value: str) -> str:
-    redacted = redact(value)
-
-    def sanitize_url(match: re.Match[str]) -> str:
-        return safe_endpoint(match.group(0)) or "<redacted-url>"
-
-    return _URL.sub(sanitize_url, redacted)

@@ -1038,7 +1038,7 @@ def _registry_of(url: str | None) -> str | None:
     if not url or "://" not in url:
         return None
     host = url.split("://", 1)[1].split("/", 1)[0]
-    return host or None
+    return host.rpartition("@")[2] or None
 
 
 def _artifact_name(url: str | None) -> str | None:

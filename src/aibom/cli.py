@@ -61,6 +61,7 @@ from aibom.models.analysis import (
 from aibom.models.entities import EntityType
 from aibom.models.findings import Finding, SecurityScore, Severity
 from aibom.policy import analysis_quality, production_view
+from aibom.redaction import redact_secrets
 from aibom.report.html import render_html
 from aibom.risk.scoring import headline
 from aibom.service import ScanResult, run_scan
@@ -319,7 +320,7 @@ def scan(
     is_url = target.lower().startswith(("http://", "https://"))
     local_path = Path(target)
     if not is_url and not local_path.exists():
-        console.print(f"[red]error:[/red] target does not exist: {target}")
+        console.print(f"[red]error:[/red] target does not exist: {redact_secrets(target)}")
         raise typer.Exit(code=2)
 
     config = (

@@ -39,7 +39,11 @@ absent, but a *declared* unknown does not fail.
 ## Boundaries
 
 An empty inventory still yields a valid BOM with only the primary component.
-Prompt bodies never appear in any artifact (hashes only).
+Prompt bodies never appear in any artifact (hashes only), and neither do
+credentials or the path of the checkout. `aibom/redaction.py` is applied when an
+`Evidence` or an entity is created, so a new output or detector needs no code
+for it. A new text field on another model does: add a case to
+`tests/test_redaction.py`, which searches every output for planted values.
 Two different BOMs never share `serialNumber` and `version`; the same content
 gives the same pair (`tests/test_identity.py`).
 
@@ -51,6 +55,7 @@ own BOM is defined in it; `conformance` lists those that are not.
 | Check | Proves |
 |---|---|
 | `pytest tests/test_cyclonedx.py tests/test_cyclonedx_schema.py tests/test_sarif.py tests/test_minimum_elements.py` | schema validity, the property mapping, the SARIF shape, conformance logic |
+| `pytest tests/test_redaction.py` | planted secrets, logins in URLs and prompts are in no CLI or API output, while file and line stay |
 | smoke: scan → `-c/--sarif/-r` → `conformance --fail-on-missing` | the artifacts are produced end to end and the tool's own BOM conforms |
 
 ## Expected results
@@ -76,7 +81,9 @@ NOT RUN rather than PASS.
     "src/aibom/export/**",
     "src/aibom/report/**",
     "src/aibom/compliance/**",
-    "src/aibom/spdx.py"
+    "src/aibom/spdx.py",
+    "src/aibom/redaction.py",
+    "src/aibom/credentials.py"
   ],
   "tests": [
     "tests/test_cyclonedx.py",
@@ -84,7 +91,8 @@ NOT RUN rather than PASS.
     "tests/test_identity.py",
     "tests/test_model_facts.py",
     "tests/test_sarif.py",
-    "tests/test_minimum_elements.py"
+    "tests/test_minimum_elements.py",
+    "tests/test_redaction.py"
   ],
   "smoke": [
     {
