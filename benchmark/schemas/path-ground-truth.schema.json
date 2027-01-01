@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/d01ki/AIBOM-Inspector/benchmark/path-ground-truth.schema.json",
+  "title": "AIBOM Inspector path and change ground truth",
+  "type": "object",
+  "required": ["id", "language", "situation", "agents", "baseline", "candidate", "undetermined_changes"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z0-9-]+$"},
+    "language": {"enum": ["python", "typescript", "go"]},
+    "situation": {
+      "enum": ["benign", "added", "removed", "unchanged", "unresolved", "unanalyzable"]
+    },
+    "scope": {"const": "out_of_scope"},
+    "notes": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "agents": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "required": ["baseline", "candidate"],
+        "additionalProperties": false,
+        "properties": {"baseline": {"$ref": "#/$defs/place"}, "candidate": {"$ref": "#/$defs/place"}}
+      }
+    },
+    "baseline": {"$ref": "#/$defs/side"},
+    "candidate": {"$ref": "#/$defs/side"},
+    "undetermined_changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["region", "agent", "tool", "operation", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "region": {"$ref": "#/$defs/region"},
+          "agent": {"type": "string"},
+          "tool": {"type": "string"},
+          "operation": {"$ref": "#/$defs/operation"},
+          "reason": {"enum": ["unresolved", "unanalyzable"]}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "region": {"enum": ["instruction", "user_message", "external_content"]},
+    "operation": {
+      "enum": [
+        "command_execution", "destructive_filesystem", "filesystem_write",
+        "external_action", "network_egress"
+      ]
+    },
+    "place": {
+      "type": "object",
+      "required": ["file", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "file": {"type": "string", "minLength": 1},
+        "text": {
+          "description": "Occurs once in the file, on the line where the agent is built.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "side": {
+      "type": "object",
+      "required": ["paths", "unresolved", "unanalyzable"],
+      "additionalProperties": false,
+      "properties": {
+        "paths": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "required": ["source", "region", "agent", "tool", "operation", "evidence"],
+            "additionalProperties": false,
+            "properties": {
+              "source": {"enum": ["remote_request", "web_content"]},
+              "region": {"$ref": "#/$defs/region"},
+              "agent": {"type": "string"},
+              "tool": {"type": "string"},
+              "operation": {"$ref": "#/$defs/operation"},
+              "evidence": {"enum": ["proven", "potential"]}
+            }
+          }
+        },
+        "unresolved": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "required": ["region", "agent", "tool", "operation"],
+            "additionalProperties": false,
+            "properties": {
+              "region": {"$ref": "#/$defs/region"},
+              "agent": {"type": "string"},
+              "tool": {"type": "string"},
+              "operation": {"$ref": "#/$defs/operation"}
+            }
+          }
+        },
+        "unanalyzable": {"type": "array", "uniqueItems": true, "items": {"type": "string"}}
+      }
+    }
+  }
+}
