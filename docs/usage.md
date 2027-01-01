@@ -244,6 +244,38 @@ aibom scan ./app --identity-manifest aibom-identity.yaml -o inv.json  # adds "ag
 aibom scan --help   # everything else: confidence filter, detector/rule control, HF cache
 ```
 
+### Ids for comparing and storing results
+
+Every id answers one question. They are in `-o inv.json`;
+`asset_id`, `version_id`, `snapshot_id` and `run_id` are also in CycloneDX, as
+`aibom:*` properties.
+
+| Id | Same value means | Changes when |
+|---|---|---|
+| `asset_id` (component) | the same logical component | its name or provider changes; for a tool, prompt or agent also its file |
+| `version_id` (component) | the same declared content of that asset | its version, revision, prompt text, endpoint or tool capabilities change |
+| `metadata.snapshot_id` | the same result: components, edges, signals and evidence | anything in it changes, a line number included |
+| `occurrence_id` (evidence) | the same place in the code, by the same rule | the line moves |
+| `relationship_id` (edge) | the same edge between the same two assets | one of them changes |
+| `metadata.run_id` | the same execution | every scan (random) |
+
+- None of them contains the scan target or a time, so a store must key assets by
+  project, and a new scan date never makes a new asset.
+- `version_id` is about what the source *declares*. `gpt-4o` without a revision
+  has one, and that does not mean the provider serves the same model. It is null
+  for a prompt whose text could not be resolved, which includes every prompt
+  found only by pattern (`SYSTEM_PROMPT = ...` that no recognized call uses).
+- `id` is unchanged and remains the CycloneDX `bom-ref`; use it inside one
+  document only. It contains a line number for prompts and agents.
+- One model or dataset name at two providers is two components.
+- `aibom.identity.load_inventory` reads a saved inventory, also one from before
+  these ids existed, and derives them.
+
+CycloneDX identifies a document by `serialNumber` and `version` together. By
+default the serial is derived from the content: a rescan of unchanged code gives
+the same pair, any difference gives another. The property `aibom:bom_series`
+holds the serial per scan target that earlier versions wrote.
+
 ### Analysis coverage
 
 `aibom scan` shows, per language, how many source files each analysis covered.

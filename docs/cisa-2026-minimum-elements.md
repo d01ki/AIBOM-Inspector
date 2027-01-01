@@ -48,7 +48,7 @@ produced previously.
 | SBOM Author | 2026 renamed | ❌ absent | ✅ / declared | `--sbom-author`, `sbom_author` in `aibom.toml`; declared unknown when unset |
 | SBOM Author Signature | 2026 new | ❌ absent | ⚪ declared | The tool emits an **unsigned** document and says so; sign out of band (cosign, `cyclonedx-cli sign`) |
 | SBOM Timestamp | 2021 | ✅ | ✅ | `metadata.timestamp` |
-| SBOM Version | 2026 new | ✅ implicit | ✅ | `version` + deterministic `serialNumber` |
+| SBOM Version | 2026 new | ✅ implicit | ✅ | `version` + `serialNumber` derived from the content |
 | SBOM Data Format (name) | 2026 new | ✅ | ✅ | `bomFormat` |
 | SBOM Data Format (version) | 2026 new | ✅ | ✅ | `specVersion` |
 | SBOM Tool Name | 2026 new | ✅ | ✅ | `metadata.tools.components[]` |

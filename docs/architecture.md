@@ -62,6 +62,15 @@ an AI package, so a large lockfile does not flood the map; edges are drawn only
 between drawn nodes. Not linked yet: `bun.lock` / `bun.lockb`,
 PHP/Ruby imports, and models whose ID is chosen at run time.
 
+## Identity
+
+`identity.assign_ids` runs once, after every collector and resolver. `Entity.id`
+is the dedupe hash and the `bom-ref`; the logical ids are derived next to it, so
+published references keep their value. Drift matches prompts by the same order
+(`prompts.ordered_prompts`) and agents by `logical_keys`. `Inventory.add_entity`
+keeps two providers' components of one name apart; a provider that the pattern
+layer only inferred from the name never causes a split.
+
 ## Detector boundary
 
 `Detector` implementations receive an immutable `ScanContext` and emit

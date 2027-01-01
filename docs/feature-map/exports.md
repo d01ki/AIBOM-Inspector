@@ -40,6 +40,8 @@ absent, but a *declared* unknown does not fail.
 
 An empty inventory still yields a valid BOM with only the primary component.
 Prompt bodies never appear in any artifact (hashes only).
+Two different BOMs never share `serialNumber` and `version`; the same content
+gives the same pair (`tests/test_identity.py`).
 
 ## How to verify
 
@@ -76,6 +78,7 @@ NOT RUN rather than PASS.
   "tests": [
     "tests/test_cyclonedx.py",
     "tests/test_cyclonedx_schema.py",
+    "tests/test_identity.py",
     "tests/test_sarif.py",
     "tests/test_minimum_elements.py"
   ],

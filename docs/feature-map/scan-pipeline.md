@@ -20,7 +20,8 @@ evaluates the deterministic risk rules and score. It reads the scanned code but
 
 ## Source
 
-`src/aibom/service.py`, `cli.py`, `config.py`, `coverage.py`, `policy.py`, `inventory.py`,
+`src/aibom/service.py`, `cli.py`, `config.py`, `coverage.py`, `identity.py`,
+`prompts.py`, `policy.py`, `inventory.py`,
 `tools.py`, `exposure.py`, `impact.py`, `spdx.py`, `collectors/repo.py`,
 `collectors/walk.py` (the one repository walk every collector shares),
 `collectors/base.py`, `detectors/**`, `models/**`, `risk/**`.
@@ -88,6 +89,11 @@ Command lines, exit codes, stdout and stderr logs, and `inv.json`.
 - `tests/test_silent_misses.py` holds programs that used to be reported clean
   because the scanner had not understood them, each with a negative twin. Add
   the next one there.
+- An id with a line number in it used for matching: moving an agent by two lines
+  was one component added and one removed, and the BOM "changed". Match by
+  `identity.logical_keys` (`test_moving_an_agent_is_not_drift`).
+- One model name at two providers was merged into one component, under the
+  provider seen first (`test_same_name_from_two_providers_is_two_assets`).
 - A new language or detector: add it to `coverage.py`, or its files are missing
   from the coverage table.
 - Reachability is bounded. `unknown` does not mean unreachable.
@@ -128,6 +134,8 @@ Command lines, exit codes, stdout and stderr logs, and `inv.json`.
     "src/aibom/cli.py",
     "src/aibom/config.py",
     "src/aibom/coverage.py",
+    "src/aibom/identity.py",
+    "src/aibom/prompts.py",
     "src/aibom/policy.py",
     "src/aibom/inventory.py",
     "src/aibom/tools.py",
@@ -171,6 +179,7 @@ Command lines, exit codes, stdout and stderr logs, and `inv.json`.
     "tests/test_scoring_report.py",
     "tests/test_scan_stats.py",
     "tests/test_analysis_coverage.py",
+    "tests/test_identity.py",
     "tests/test_provenance.py",
     "tests/test_analysis_scope.py",
     "tests/test_precision.py",

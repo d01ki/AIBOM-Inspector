@@ -89,16 +89,37 @@ class Entity(BaseModel):
     reachability_path: list[str] = Field(default_factory=list)
     source_contexts: list[SourceContext] = Field(default_factory=list)
     value_resolution: ValueResolution = ValueResolution.NOT_APPLICABLE
+    asset_id: str | None = Field(
+        default=None,
+        description="The logical component, without line numbers; see aibom.identity.",
+    )
+    version_id: str | None = Field(
+        default=None,
+        description="The asset with this declared content; null when the content is unknown.",
+    )
+    provider_scope: str | None = Field(
+        default=None,
+        description="Set when another provider's component of the same name was seen first; "
+        "part of `id` then, so that the two do not share one.",
+    )
 
     @computed_field  # type: ignore[prop-decorator]
     @property
     def id(self) -> str:
         """Deterministic identity: ``<type>:<hash(name)>``."""
-        return f"{self.type.value}:{_slug(self.type.value, self.name)}"
+        return f"{self.type.value}:{_slug(self.type.value, self.name, self.provider_scope or '')}"
 
     def natural_key(self) -> tuple[str, str]:
         """Key used to deduplicate entities across collectors."""
-        return (self.type.value, self.name.strip().lower())
+        name = self.name.strip().lower()
+        return (
+            self.type.value,
+            f"{name}\x1f{self.provider_scope}" if self.provider_scope else name,
+        )
+
+    def provider_key(self) -> str | None:
+        """Who supplies it, where two suppliers can use the same name."""
+        return None
 
 
 class Model(Entity):
@@ -126,6 +147,9 @@ class Model(Entity):
         description="Environment variable supplying the model when statically identifiable.",
     )
 
+    def provider_key(self) -> str | None:
+        return self.provider
+
 
 class Dataset(Entity):
     """A dataset reference."""
@@ -141,6 +165,9 @@ class Dataset(Entity):
     resolved: bool = Field(
         default=False, description="True once a resolver has enriched this entity."
     )
+
+    def provider_key(self) -> str | None:
+        return self.source
 
 
 class ToolCapability(BaseModel):
@@ -363,9 +390,12 @@ class Package(Entity):
         default=None, description="File the digest belongs to (a package may ship several)."
     )
 
+    def provider_key(self) -> str | None:
+        return self.ecosystem
+
     def natural_key(self) -> tuple[str, str]:
         """Packages dedupe per ecosystem — 'openai' on PyPI and npm are distinct."""
-        eco = (self.ecosystem or "").lower()
+        eco = (self.provider_key() or "").lower()
         return (self.type.value, f"{eco}:{self.name.strip().lower()}")
 
     @computed_field  # type: ignore[prop-decorator]
@@ -408,3 +438,19 @@ class Relationship(BaseModel):
     target_id: str
     relationship: RelationshipType
     source_evidence: list[Evidence] = Field(default_factory=list)
+    relationship_id: str | None = Field(
+        default=None, description="The same edge between the same two assets in any scan."
+    )
+
+
+#: Concrete class per ``type``, to read an inventory JSON back.
+ENTITY_CLASSES: dict[str, type[Entity]] = {
+    EntityType.MODEL.value: Model,
+    EntityType.DATASET.value: Dataset,
+    EntityType.PROMPT.value: Prompt,
+    EntityType.AGENT.value: Agent,
+    EntityType.SERVICE.value: Service,
+    EntityType.PACKAGE.value: Package,
+    EntityType.LICENSE.value: License,
+    EntityType.TOOL.value: Tool,
+}

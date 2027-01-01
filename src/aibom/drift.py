@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from aibom.detectors.flow import is_potential
 from aibom.exposure import ExposurePath, PromptSlot, build_exposure_paths, prompt_slots
+from aibom.identity import declared_fields, logical_keys, tool_signature
 from aibom.impact import (
     DIRECT,
     INSTRUCTION,
@@ -32,7 +33,7 @@ from aibom.models.analysis import (
     IncompleteReason,
     Reachability,
 )
-from aibom.models.entities import Agent, Entity, EntityType, Model, Package, Prompt, Service, Tool
+from aibom.models.entities import Agent, Entity, EntityType, Package, Prompt, Tool
 from aibom.models.evidence import Evidence
 from aibom.models.findings import Finding, Severity
 from aibom.policy import analysis_quality, unanalyzed_code
@@ -623,8 +624,9 @@ def compare_boms(baseline: ScanResult, candidate: ScanResult) -> BomComparison:
     exposure and impact paths.  Packages count whether or not they are AI
     packages, because a changed dependency is a changed BOM.
     """
-    before = _component_signature(baseline)
-    after = _component_signature(candidate)
+    shared = _shared_names(baseline, candidate)
+    before = _component_signature(baseline, shared)
+    after = _component_signature(candidate, shared)
     before_keys = {item[:2]: item for item in before}
     after_keys = {item[:2]: item for item in after}
     changed = sorted(
@@ -641,16 +643,48 @@ def compare_boms(baseline: ScanResult, candidate: ScanResult) -> BomComparison:
     )
 
 
-def _component_signature(result: ScanResult) -> list[tuple[str, ...]]:
+def _shared_names(*results: ScanResult) -> set[tuple[str, str]]:
+    """Names that alone do not tell a component: two providers use them in one scan."""
+    shared: set[tuple[str, str]] = set()
+    for result in results:
+        names = Counter(
+            (entity.type.value, entity.name.strip().lower())
+            for entity in result.inventory.entities
+        )
+        shared |= {name for name, count in names.items() if count > 1}
+    return shared
+
+
+def _component_keys(
+    result: ScanResult, shared: set[tuple[str, str]]
+) -> dict[str, tuple[str, str]]:
+    """(type, label) per entity id, the same for one component in both revisions."""
+    logical = logical_keys(result.inventory)
+    keys: dict[str, tuple[str, str]] = {}
+    for entity in result.inventory.entities:
+        kind, name = entity.type.value, entity.name.strip().lower()
+        if isinstance(entity, Agent):
+            # Its name holds a line number, which an unrelated edit moves.
+            _, file, _, ordinal = logical[entity.id]
+            name = f"agent@{file}#{int(ordinal) + 1} ({entity.framework or 'unknown'})"
+        elif (kind, name) in shared:
+            name = f"{name} ({entity.provider_key() or 'unknown'})"
+        keys[entity.id] = (kind, name)
+    return keys
+
+
+def _component_signature(
+    result: ScanResult, shared: set[tuple[str, str]]
+) -> list[tuple[str, ...]]:
+    keys = _component_keys(result, shared)
     signature: set[tuple[str, ...]] = set()
     for entity in result.inventory.entities:
         if isinstance(entity, Prompt):
             continue
-        fields = _security_fields(entity)
+        fields = declared_fields(entity)
         signature.add(
             (
-                entity.type.value,
-                entity.name.strip().lower(),
+                *keys[entity.id],
                 str(getattr(entity, "version", "") or ""),
                 repr(sorted(fields.items())),
             )
@@ -711,13 +745,16 @@ def _compare_entities(
     baseline: ScanResult,
     candidate: ScanResult,
 ) -> list[DriftChange]:
+    shared = _shared_names(baseline, candidate)
+    keys_baseline = _component_keys(baseline, shared)
+    keys_candidate = _component_keys(candidate, shared)
     before = {
-        entity.natural_key(): entity
+        keys_baseline[entity.id]: entity
         for entity in baseline.inventory.entities
         if not isinstance(entity, Prompt) and _ai_relevant(entity)
     }
     after = {
-        entity.natural_key(): entity
+        keys_candidate[entity.id]: entity
         for entity in candidate.inventory.entities
         if not isinstance(entity, Prompt) and _ai_relevant(entity)
     }
@@ -774,8 +811,8 @@ def _compare_entities(
                 )
             )
 
-        old_fields = _security_fields(old)
-        new_fields = _security_fields(new)
+        old_fields = declared_fields(old)
+        new_fields = declared_fields(new)
         if old_fields != new_fields:
             changes.append(
                 _change(
@@ -1127,42 +1164,6 @@ def _usage_state(entity: Entity) -> tuple[str, int]:
     return ("unknown", 0)
 
 
-def _security_fields(entity: Entity) -> dict[str, Any]:
-    if isinstance(entity, Model):
-        return {
-            "provider": entity.provider,
-            "revision": entity.revision,
-            "revision_pinned": entity.revision_pinned,
-            "formats": sorted(entity.formats),
-        }
-    if isinstance(entity, Package):
-        return {
-            "ecosystem": entity.ecosystem,
-            "version": entity.version,
-            "version_pinned": entity.version_pinned,
-        }
-    if isinstance(entity, Service):
-        return {"kind": entity.kind, "endpoint": entity.endpoint}
-    if isinstance(entity, Agent):
-        return {
-            "framework": entity.framework,
-            "tools": sorted(entity.tools),
-            "model_refs": sorted(entity.model_refs),
-        }
-    if isinstance(entity, Tool):
-        # The tool's code, not its reachability: state is behavior and is
-        # compared by `_compare_tools`, so an identical BOM stays identical.
-        return {"framework": entity.framework, "capabilities": _tool_signature(entity)}
-    return {}
-
-
-def _tool_signature(tool: Tool) -> list[str]:
-    return sorted(
-        f"{item.kind}:{item.operation}:{','.join(item.controlled_parameters)}"
-        for item in tool.capabilities
-    )
-
-
 def _compare_tools(
     baseline: ScanResult, candidate: ScanResult, earlier: list[DriftChange]
 ) -> list[DriftChange]:
@@ -1181,11 +1182,11 @@ def _compare_tools(
         for name in change.details.get("tools", [])
     }
     by_key = {tool.natural_key(): tool for tool in before}
-    by_shape = {(tool.tool_name, tuple(_tool_signature(tool))): tool for tool in before}
+    by_shape = {(tool.tool_name, tuple(tool_signature(tool))): tool for tool in before}
     changes: list[DriftChange] = []
     for tool in after:
         old = by_key.get(tool.natural_key()) or by_shape.get(
-            (tool.tool_name, tuple(_tool_signature(tool)))
+            (tool.tool_name, tuple(tool_signature(tool)))
         )
         old_state = old.state if old is not None else "absent"
         if tool.state != "potentially_reachable" or old_state == tool.state:
@@ -1225,7 +1226,7 @@ def _compare_tools(
                     "before_state": old_state,
                     "after_state": tool.state,
                     "trust_boundary": tool.trust_boundary,
-                    "capabilities": _tool_signature(tool),
+                    "capabilities": tool_signature(tool),
                 },
             )
         )

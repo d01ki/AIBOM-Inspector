@@ -10,6 +10,11 @@
   or a drift verdict, because those claims need a parse tree to be honest.
   Anything else — every other language, and any construct the regex rules do
   not name — is not analyzed at all.
+- `asset_id` tells prompts and agents, which have no name in the code, apart by
+  file, kind and order. Moving lines keeps it. Inserting a prompt or agent of the
+  same kind *before* another one in the file shifts the ids of the later ones, and
+  renaming a file changes the ids of the prompts, agents and tools in it.
+  An asset first seen without a provider gets another `asset_id` once one is known.
 - `stats.coverage` counts files, by extension, as analyzed, partial,
   unsupported, failed or excluded. It is **not a detection rate**: 100% means
   every in-scope file was processed, not that everything in it was found.

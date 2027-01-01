@@ -22,6 +22,7 @@ from aibom.models.analysis import Reachability, ResolutionStep
 from aibom.models.entities import EntityType, Model, Prompt, RelationshipType
 from aibom.models.evidence import Evidence
 from aibom.policy import entity_in_production_scope
+from aibom.prompts import ordered_prompts
 
 _PRIVILEGED_PROMPT_KINDS = {"system", "developer"}
 
@@ -72,19 +73,13 @@ def prompt_slots(inventory: Inventory) -> list[PromptSlot]:
     that contain more than one prompt of the same kind and sink.
     """
 
-    groups: dict[tuple[str, str, str], list[Prompt]] = defaultdict(list)
-    for entity in inventory.by_type(EntityType.PROMPT):
-        if not isinstance(entity, Prompt):
-            continue
-        if not entity_in_production_scope(entity):
-            continue
-        file = _sink_file(entity)
-        key = (file, entity.kind, entity.sink_kind or "")
-        groups[key].append(entity)
-
     slots: list[PromptSlot] = []
-    for key in sorted(groups):
-        prompts = sorted(groups[key], key=_sink_position)
+    groups = ordered_prompts(
+        entity
+        for entity in inventory.by_type(EntityType.PROMPT)
+        if isinstance(entity, Prompt) and entity_in_production_scope(entity)
+    )
+    for key, prompts in groups.items():
         for ordinal, prompt in enumerate(prompts):
             raw = "\x1f".join((*key, str(ordinal)))
             anchor = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
@@ -111,11 +106,10 @@ def build_exposure_paths(inventory: Inventory) -> list[ExposurePath]:
         if isinstance(target, Model):
             linked_models[relationship.source_id].append(target)
 
-    models_by_name = {
-        entity.name: entity
-        for entity in inventory.by_type(EntityType.MODEL)
-        if isinstance(entity, Model)
-    }
+    models_by_name: dict[str, list[Model]] = defaultdict(list)
+    for entity in inventory.by_type(EntityType.MODEL):
+        if isinstance(entity, Model):
+            models_by_name[entity.name].append(entity)
     paths: list[ExposurePath] = []
     for slot in prompt_slots(inventory):
         prompt = slot.prompt
@@ -124,9 +118,10 @@ def build_exposure_paths(inventory: Inventory) -> list[ExposurePath]:
 
         models = list(linked_models.get(prompt.id, ()))
         for name in prompt.model_refs:
-            model = models_by_name.get(name)
-            if model is not None and all(existing.id != model.id for existing in models):
-                models.append(model)
+            # Of two providers' models with this name, only a linked one is known.
+            named = models_by_name.get(name, [])
+            if len(named) == 1 and all(existing.id != named[0].id for existing in models):
+                models.append(named[0])
         models.sort(key=lambda model: model.name)
 
         model_names = [model.name for model in models]
@@ -188,26 +183,3 @@ def remote_source(prompt: Prompt) -> str | None:
         if item.kind == "source" and item.matched_pattern
     ]
     return next((kind for kind in kinds if kind in _REMOTE_SOURCES), None)
-
-
-def _sink_file(prompt: Prompt) -> str:
-    for evidence in prompt.source_evidence:
-        if evidence.kind == "sink":
-            return evidence.file
-    if prompt.source_evidence:
-        return prompt.source_evidence[0].file
-    return "<unknown>"
-
-
-def _sink_position(prompt: Prompt) -> tuple[int, int, str]:
-    for evidence in prompt.source_evidence:
-        if evidence.kind == "sink":
-            return (
-                evidence.line_start,
-                evidence.column_start or 0,
-                prompt.name,
-            )
-    if prompt.source_evidence:
-        evidence = prompt.source_evidence[0]
-        return (evidence.line_start, evidence.column_start or 0, prompt.name)
-    return (0, 0, prompt.name)

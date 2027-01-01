@@ -102,6 +102,7 @@ breaks the demo before anything else.
     "tests/test_drift_identical_bom.py",
     "tests/test_silent_misses.py",
     "tests/test_diff_analysis_quality.py",
+    "tests/test_identity.py",
     "tests/test_injection_paths.py",
     "tests/test_sdk_tools.py"
   ],

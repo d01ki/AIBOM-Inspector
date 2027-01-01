@@ -11,7 +11,7 @@ import ast
 import contextlib
 import hashlib
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -987,9 +987,18 @@ class RepoCollector(Collector):
             prompt = entities.get(prompt_id)
             if not isinstance(prompt, Prompt) or not prompt.model_refs:
                 continue
-            for model_id in dict.fromkeys(buckets.get(Model, [])):
-                model = entities.get(model_id)
-                if not isinstance(model, Model) or model.name not in prompt.model_refs:
+            named = [
+                model
+                for model_id in dict.fromkeys(buckets.get(Model, []))
+                if isinstance(model := entities.get(model_id), Model)
+                and model.name in prompt.model_refs
+            ]
+            names = Counter(model.name for model in named)
+            for model in named:
+                # Two providers' models share the name: only the sink's own counts.
+                if names[model.name] > 1 and not (prompt.sink_kind or "").startswith(
+                    f"{model.provider}."
+                ):
                     continue
                 inventory.add_relationship(
                     Relationship(

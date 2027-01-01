@@ -28,6 +28,7 @@ the result.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import uuid
@@ -108,7 +109,7 @@ def to_cyclonedx(inventory: Inventory, *, context: SbomContext | None = None) ->
     doc: dict[str, Any] = {
         "bomFormat": "CycloneDX",
         "specVersion": _SPEC_VERSION,
-        "serialNumber": _serial_number(inventory),
+        "serialNumber": _series(inventory),
         "version": max(ctx.document_version, 1),
         "metadata": _metadata(inventory, ctx),
         "components": components,
@@ -118,6 +119,8 @@ def to_cyclonedx(inventory: Inventory, *, context: SbomContext | None = None) ->
     }
     if services:
         doc["services"] = services
+    if doc["version"] == 1:
+        doc["serialNumber"] = _serial_number(doc)
     return doc
 
 
@@ -133,10 +136,27 @@ def to_cyclonedx_json(
 # ── metadata ─────────────────────────────────────────────────────────────────
 
 
-def _serial_number(inventory: Inventory) -> str:
-    # Deterministic urn:uuid derived from the target, so re-scans are stable.
-    ns = uuid.NAMESPACE_URL
-    return f"urn:uuid:{uuid.uuid5(ns, inventory.metadata.target)}"
+#: Says when and by which run the document was made, not what is in it.
+_GENERATION_PROPS = {"aibom:scan_created_at", "aibom:run_id"}
+
+
+def _series(inventory: Inventory) -> str:
+    """One serial for every BOM of a target, for a caller that counts versions."""
+    return f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, inventory.metadata.target)}"
+
+
+def _serial_number(doc: dict[str, Any]) -> str:
+    """A serial for this content.
+
+    ``serialNumber`` and ``version`` together identify one BOM.  The generator
+    does not know earlier documents, so it cannot count versions; with the
+    target's serial and version 1, two different BOMs had the same identity.
+    """
+    meta = {key: value for key, value in doc["metadata"].items() if key != "timestamp"}
+    meta["properties"] = [p for p in meta["properties"] if p["name"] not in _GENERATION_PROPS]
+    content = json.dumps({**doc, "metadata": meta}, sort_keys=True, ensure_ascii=False)
+    digest = hashlib.sha256(content.encode("utf-8", "surrogatepass")).hexdigest()
+    return f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, digest)}"
 
 
 def _metadata(inventory: Inventory, ctx: SbomContext) -> dict[str, Any]:
@@ -145,6 +165,9 @@ def _metadata(inventory: Inventory, ctx: SbomContext) -> dict[str, Any]:
     properties = [
         _prop("aibom:target", meta.target),
         _prop("aibom:scan_created_at", meta.created_at),
+        _prop("aibom:bom_series", _series(inventory)),
+        *([_prop("aibom:snapshot_id", meta.snapshot_id)] if meta.snapshot_id else []),
+        *([_prop("aibom:run_id", meta.run_id)] if meta.run_id else []),
         *([_prop("aibom:ref", meta.ref)] if meta.ref else []),
         *([_prop("aibom:commit", meta.commit)] if meta.commit else []),
         _prop("cisa:coverage", coverage),
@@ -701,6 +724,8 @@ def _evidence_props(evidence: list[Evidence]) -> list[dict[str, str]]:
 
 def _analysis_props(entity: Entity) -> list[dict[str, str]]:
     props: list[dict[str, str]] = []
+    _append_prop(props, "aibom:asset_id", entity.asset_id)
+    _append_prop(props, "aibom:version_id", entity.version_id)
     if entity.detector_ids:
         props.append(_prop("aibom:detectors", ",".join(sorted(entity.detector_ids))))
     usage = entity.usage
