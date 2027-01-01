@@ -75,6 +75,60 @@ class AnalysisQuality(BaseModel):
     )
 
 
+class AnalysisFeature(str, Enum):
+    """What a scan looks for; languages are covered differently by each."""
+
+    COMPONENT_DETECTION = "component_detection"
+    PATH_ANALYSIS = "path_analysis"
+
+
+class CoverageMethod(str, Enum):
+    """How the files of one language are read for one feature."""
+
+    SYNTAX_TREE = "syntax_tree"
+    BOUNDED_PARSER = "bounded_parser"  # a subset of the language is modeled
+    PATTERNS = "patterns"
+    NONE = "none"  # the language is not supported
+    DISABLED = "disabled"  # a required detector was turned off
+
+
+class CoverageCounts(BaseModel):
+    """Source files by what was done with them; each file is in one count."""
+
+    files: int = Field(default=0, description="Sum of the five counts below.")
+    analyzed: int = 0
+    partial: int = Field(default=0, description="Read with limited support for the language.")
+    unsupported: int = Field(default=0, description="The feature does not cover the language.")
+    failed: int = Field(default=0, description="Not parsed or not read.")
+    excluded: int = Field(
+        default=0, description="Out of scope (test, example, docs, generated) or disabled."
+    )
+    eligible: int = Field(default=0, description="analyzed + partial + failed")
+    ratio: float | None = Field(
+        default=None,
+        description="(analyzed + partial) / eligible; null (N/A) when nothing is eligible. "
+        "Not a detection rate.",
+    )
+
+
+class LanguageCoverage(CoverageCounts):
+    language: str
+    feature: AnalysisFeature
+    method: CoverageMethod
+
+
+class FeatureCoverage(CoverageCounts):
+    feature: AnalysisFeature
+
+
+class AnalysisCoverage(BaseModel):
+    """Files covered per language and feature, and per feature over all languages."""
+
+    rows: list[LanguageCoverage] = Field(default_factory=list)
+    totals: list[FeatureCoverage] = Field(default_factory=list)
+    note: str = ""
+
+
 class UsageState(BaseModel):
     """Lifecycle states kept separate to avoid treating an import as execution."""
 

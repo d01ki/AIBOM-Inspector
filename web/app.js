@@ -245,6 +245,31 @@ function statsLine(repo, st) {
   return msg;
 }
 
+// Source files covered by each analysis. The counts come from the API; a feature
+// with nothing in scope is N/A, never 0% or 100%.
+function coverageCell(c) {
+  if (!c) return "N/A";
+  const detail = ["partial", "unsupported", "failed", "excluded"]
+    .filter(k => c[k]).map(k => `${c[k]} ${k}`).join(", ");
+  const share = c.ratio == null ? "N/A" : `${Math.floor(c.ratio * 100 + 1e-9)}% of ${c.eligible}`;
+  return esc(share) + (detail ? ` <span class="muted">(${esc(detail)})</span>` : "");
+}
+
+function coverageTable(coverage) {
+  if (!coverage || !(coverage.rows || []).length) return "";
+  const features = ["component_detection", "path_analysis"];
+  const cells = list => features.map(f =>
+    `<td>${coverageCell(list.find(c => c.feature === f))}</td>`).join("");
+  const languages = [...new Set(coverage.rows.map(r => r.language))];
+  const body = languages.map(l => `<tr><td>${esc(l).replace("/", "/<wbr>")}</td>`
+    + `${cells(coverage.rows.filter(r => r.language === l))}</tr>`).join("");
+  return `<details class="limits coverage"><summary>Analysis coverage by language</summary>`
+    + `<div class="tablewrap"><table><thead><tr><th>Language</th><th>Component detection</th>`
+    + `<th>Path analysis</th></tr></thead><tbody>${body}<tr><td><strong>All</strong></td>`
+    + `${cells(coverage.totals || [])}</tr></tbody></table></div>`
+    + `<p class="muted">${esc(coverage.note)}</p></details>`;
+}
+
 function scan() {
   const repoInput = $("repo");
   const repo = repoInput.value.trim();
@@ -2403,7 +2428,8 @@ function renderSummary(d) {
     + `<div class="sum-tiles">${tiles.join("")}</div>`
     + contextLine
     + (limits.length ? `<details class="limits" open><summary>Analysis limits (${limits.length})`
-      + `</summary><ul>${limits.map(n => `<li>${esc(n)}</li>`).join("")}</ul></details>` : "");
+      + `</summary><ul>${limits.map(n => `<li>${esc(n)}</li>`).join("")}</ul></details>` : "")
+    + coverageTable(d.stats && d.stats.coverage);
   $("securitySummary").querySelectorAll("[data-context]").forEach(btn => {
     btn.addEventListener("click", () => {
       $("contextFilter").value = btn.dataset.context;

@@ -348,6 +348,7 @@ class RepoCollector(Collector):
         self._index_project(files)
         for path in files:
             rel = self._rel(path)
+            inventory.stats.source_files.append(rel)
             suffix = path.suffix.lower()
             if suffix in _WEIGHT_SUFFIXES:
                 self._detect_weight_file(inventory, path, rel)

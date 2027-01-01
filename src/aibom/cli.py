@@ -39,6 +39,7 @@ from aibom.compliance.minimum_elements import (
     evaluate_cyclonedx,
 )
 from aibom.config import ConfigError, ScanConfig, load_config
+from aibom.coverage import format_ratio
 from aibom.demo import crossfile_drift_demo_paths, impact_demo_path
 from aibom.drift import DriftReport, compare_scan_results
 from aibom.export.cyclonedx import (
@@ -51,7 +52,12 @@ from aibom.export.cyclonedx import (
 from aibom.export.sarif import to_sarif_json
 from aibom.impact import ImpactPath, build_impact_paths
 from aibom.inventory import Inventory
-from aibom.models.analysis import AnalysisQuality
+from aibom.models.analysis import (
+    AnalysisCoverage,
+    AnalysisFeature,
+    AnalysisQuality,
+    CoverageCounts,
+)
 from aibom.models.entities import EntityType
 from aibom.models.findings import Finding, SecurityScore, Severity
 from aibom.policy import analysis_quality, production_view
@@ -392,6 +398,8 @@ def scan(
             f"[dim]Read {st.files_scanned} files ({st.bytes_scanned // 1024} KB) "
             f"in {st.duration_ms} ms{manifests}[/dim]"
         )
+        if st.coverage is not None and st.coverage.rows:
+            _render_coverage(st.coverage)
         for label, files in (
             ("Not parsed, so no path was looked for", st.unparsed_files),
             ("Not read (over 2 MB or unreadable)", st.skipped_files),
@@ -458,6 +466,31 @@ def scan(
     )
     if gate_incomplete and _report_incomplete(analysis_quality(inventory)):
         raise typer.Exit(code=1)
+
+
+def _render_coverage(coverage: AnalysisCoverage) -> None:
+    table = Table(title="Analysis coverage (source files)", show_lines=False)
+    table.add_column("Language", style="bold")
+    table.add_column("Component detection")
+    table.add_column("Path analysis")
+    cells: dict[str, dict[AnalysisFeature, CoverageCounts]] = {}
+    for row in coverage.rows:
+        cells.setdefault(row.language, {})[row.feature] = row
+    for language, by_feature in cells.items():
+        table.add_row(language, *(_coverage_cell(by_feature[f]) for f in AnalysisFeature))
+    table.add_section()
+    totals = {total.feature: total for total in coverage.totals}
+    table.add_row("All", *(_coverage_cell(totals[f]) for f in AnalysisFeature))
+    console.print(table)
+    console.print(f"[dim]{coverage.note}[/dim]")
+
+
+def _coverage_cell(counts: CoverageCounts) -> str:
+    """Such as ``67% of 3 (1 failed, 2 excluded)``; never a bare zero for "not covered"."""
+    names = ("partial", "unsupported", "failed", "excluded")
+    detail = ", ".join(f"{getattr(counts, n)} {n}" for n in names if getattr(counts, n))
+    share = format_ratio(counts) + (f" of {counts.eligible}" if counts.eligible else "")
+    return share + (f" [dim]({detail})[/dim]" if detail else "")
 
 
 def _report_incomplete(quality: AnalysisQuality, side: str = "") -> bool:

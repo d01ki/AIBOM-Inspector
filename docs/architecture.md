@@ -84,7 +84,9 @@ trees between detectors and with the cross-file `ProjectIndex`.
 Whether a scan is complete is decided once, in `policy.analysis_quality`, from
 the reason codes the collector records (`ScanStats.incomplete_reasons`). `scan`
 and `diff` gate on it and the drift report carries it for both sides; it never
-changes a severity.
+changes a severity. `coverage.analysis_coverage` counts all source files by
+language and feature from the same facts; the CLI, the inventory JSON and the
+web UI show that one result.
 
 `build_exposure_paths` derives a path only when a prompt is proven
 `user_controlled=True`. A path records the source kind, trust boundary, provider

@@ -111,6 +111,7 @@ def _viewport_checks(
     page.goto(f"http://127.0.0.1:{port}/")
     page.locator("#runDemo").click()
     page.wait_for_selector("#securitySummary .headline", timeout=60_000)
+    page.locator("#securitySummary .coverage summary").click()
     checks: dict[str, Any] = page.evaluate(
         """(w) => {
           const tabs = [...document.querySelectorAll('.result-tab')].filter(t => !t.hidden);
@@ -121,6 +122,10 @@ def _viewport_checks(
               const r = t.getBoundingClientRect(); return r.right > w + 1 || r.left < -1;
             }).map(t => t.dataset.tab),
             headline: document.querySelector('#securitySummary .headline-label').textContent,
+            coverage: [...document.querySelectorAll('#securitySummary .coverage tbody tr')]
+              .map(r => r.innerText.replace(/\\s+/g, ' ').trim()),
+            coverage_cut_px: (t => t.scrollWidth - t.clientWidth)(
+              document.querySelector('#securitySummary .coverage .tablewrap')),
             body_font_px: parseFloat(getComputedStyle(document.body).fontSize),
           };
         }""",
@@ -144,6 +149,10 @@ def _viewport_checks(
         failures.append(prefix + f"map labels {checks['min_label_px']:.1f}px < {_MIN_LABEL_PX}px")
     if checks["body_font_px"] < 15:
         failures.append(prefix + "body text below 15px")
+    if not any(row.startswith("Python") and "% of" in row for row in checks["coverage"]):
+        failures.append(prefix + f"coverage table does not state Python: {checks['coverage']}")
+    if checks["coverage_cut_px"] > 0:
+        failures.append(prefix + f"coverage table is cut by {checks['coverage_cut_px']}px")
     if checks["headline"] != "Action required":
         failures.append(prefix + "sample with a critical finding is not headed 'Action required'")
     return checks, failures

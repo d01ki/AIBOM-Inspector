@@ -20,7 +20,7 @@ evaluates the deterministic risk rules and score. It reads the scanned code but
 
 ## Source
 
-`src/aibom/service.py`, `cli.py`, `config.py`, `policy.py`, `inventory.py`,
+`src/aibom/service.py`, `cli.py`, `config.py`, `coverage.py`, `policy.py`, `inventory.py`,
 `tools.py`, `exposure.py`, `impact.py`, `spdx.py`, `collectors/repo.py`,
 `collectors/walk.py` (the one repository walk every collector shares),
 `collectors/base.py`, `detectors/**`, `models/**`, `risk/**`.
@@ -56,6 +56,10 @@ Nothing upstream. Every other feature consumes its `ScanResult`.
   `.venv`, …) are not walked.
 - `--min-confidence 1.0` drops nearly everything, along with the dangling
   edges.
+- `stats.coverage` counts each source file once per feature (component
+  detection, path analysis) and language. A language with no path analysis is
+  `unsupported` with a null ratio, shown as N/A; its failed count equals the
+  incomplete gate's.
 - Test, example, and docs contexts stay in the inventory but are excluded
   from findings and the graph.
 
@@ -84,6 +88,8 @@ Command lines, exit codes, stdout and stderr logs, and `inv.json`.
 - `tests/test_silent_misses.py` holds programs that used to be reported clean
   because the scanner had not understood them, each with a negative twin. Add
   the next one there.
+- A new language or detector: add it to `coverage.py`, or its files are missing
+  from the coverage table.
 - Reachability is bounded. `unknown` does not mean unreachable.
 - What is "in the repository". The code, manifest and lockfile collectors
   each walked the tree with their own ignore list, so a `package.json` under
@@ -121,6 +127,7 @@ Command lines, exit codes, stdout and stderr logs, and `inv.json`.
     "src/aibom/service.py",
     "src/aibom/cli.py",
     "src/aibom/config.py",
+    "src/aibom/coverage.py",
     "src/aibom/policy.py",
     "src/aibom/inventory.py",
     "src/aibom/tools.py",
@@ -163,6 +170,7 @@ Command lines, exit codes, stdout and stderr logs, and `inv.json`.
     "tests/test_surface_rules.py",
     "tests/test_scoring_report.py",
     "tests/test_scan_stats.py",
+    "tests/test_analysis_coverage.py",
     "tests/test_provenance.py",
     "tests/test_analysis_scope.py",
     "tests/test_precision.py",
@@ -190,6 +198,12 @@ Command lines, exit codes, stdout and stderr logs, and `inv.json`.
       "cmd": ["{py}", "-m", "aibom.cli", "scan", "tests/fixtures/does-not-exist", "-q"],
       "expect_exit": 2,
       "expect_output": "target does not exist"
+    },
+    {
+      "name": "pattern-only languages show no path analysis",
+      "cmd": ["{py}", "-m", "aibom.cli", "scan", "tests/fixtures/multi-language-agent"],
+      "expect_exit": 0,
+      "expect_output": "N/A (3 unsupported)"
     }
   ],
   "ui": [],

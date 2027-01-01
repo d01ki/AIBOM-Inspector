@@ -33,6 +33,14 @@ def entity_in_production_scope(entity: Entity) -> bool:
 _ANALYZED_SUFFIXES = (".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
 
 
+def in_path_analysis_scope(file: str) -> bool:
+    """Production code somebody edits; generated bundles are not where a fix is made."""
+    return (
+        not file.lower().endswith((".min.js", ".d.ts"))
+        and classify_source_context(file) is SourceContext.PRODUCTION
+    )
+
+
 def analysis_quality(inventory: Inventory) -> AnalysisQuality:
     """Which production Python and JS/TS files no path was looked for in, and why.
 
@@ -46,9 +54,7 @@ def analysis_quality(inventory: Inventory) -> AnalysisQuality:
     files = sorted(
         file
         for file in {*stats.unparsed_files, *stats.skipped_files}
-        if file.lower().endswith(_ANALYZED_SUFFIXES)
-        and not file.lower().endswith((".min.js", ".d.ts"))
-        and classify_source_context(file) is SourceContext.PRODUCTION
+        if file.lower().endswith(_ANALYZED_SUFFIXES) and in_path_analysis_scope(file)
     )
     return AnalysisQuality(
         status=AnalysisStatus.INCOMPLETE if files else AnalysisStatus.COMPLETE,

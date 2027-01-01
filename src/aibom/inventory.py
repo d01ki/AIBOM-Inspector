@@ -13,7 +13,12 @@ from typing import TypeVar
 
 from pydantic import BaseModel, Field, PrivateAttr, SerializeAsAny
 
-from aibom.models.analysis import IncompleteReason, Reachability, ResolutionStep
+from aibom.models.analysis import (
+    AnalysisCoverage,
+    IncompleteReason,
+    Reachability,
+    ResolutionStep,
+)
 from aibom.models.entities import (
     Agent,
     DependencyScope,
@@ -105,6 +110,15 @@ class ScanStats(BaseModel):
         default_factory=list,
         exclude=True,
         description="Every file read; kept in memory to tell a moved file from an edited one.",
+    )
+    source_files: list[str] = Field(
+        default_factory=list,
+        exclude=True,
+        description="Every file of the walk, read or not; kept in memory to compute coverage.",
+    )
+    coverage: AnalysisCoverage | None = Field(
+        default=None,
+        description="Source files by language and feature; null before it was recorded.",
     )
     vuln_lookup: VulnLookup = Field(default_factory=VulnLookup)
     lockfiles_unparsed: list[str] = Field(

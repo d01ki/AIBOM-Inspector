@@ -17,6 +17,7 @@ from aibom.collectors.dependencies import DependencyCollector
 from aibom.collectors.lockfiles import LockfileCollector
 from aibom.collectors.repo import RepoCollector
 from aibom.config import ignored
+from aibom.coverage import analysis_coverage
 from aibom.inventory import Inventory, ScanMetadata
 from aibom.linking import link_components
 from aibom.models.findings import Finding, SecurityScore
@@ -88,6 +89,7 @@ def run_scan(
     )
     report("collect")
     RepoCollector(target, disabled_detectors=disabled_detectors).collect(inventory)
+    inventory.stats.coverage = analysis_coverage(inventory)
     DependencyCollector(target).collect(inventory)
     if lockfiles:
         report("lockfiles")

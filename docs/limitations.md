@@ -10,6 +10,13 @@
   or a drift verdict, because those claims need a parse tree to be honest.
   Anything else — every other language, and any construct the regex rules do
   not name — is not analyzed at all.
+- `stats.coverage` counts files, by extension, as analyzed, partial,
+  unsupported, failed or excluded. It is **not a detection rate**: 100% means
+  every in-scope file was processed, not that everything in it was found.
+  JS/TS path analysis is always `partial`, because its parser models a subset
+  and does not report what it skipped. Files under ignored directories
+  (`node_modules`, `.venv`, …), files with an extension outside the language
+  list in `coverage.py`, and dependency manifests are not counted.
 - Dependency manifests are parsed for PyPI, npm, Go, crates.io, Maven,
   RubyGems, Packagist and NuGet. Lockfiles are read for **npm
   (`package-lock.json`, `pnpm-lock.yaml` v5/v6/v9, `yarn.lock` classic and

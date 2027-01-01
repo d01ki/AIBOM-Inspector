@@ -244,6 +244,33 @@ aibom scan ./app --identity-manifest aibom-identity.yaml -o inv.json  # adds "ag
 aibom scan --help   # everything else: confidence filter, detector/rule control, HF cache
 ```
 
+### Analysis coverage
+
+`aibom scan` shows, per language, how many source files each analysis covered.
+In a repository that mixes Python with Go, this is where you see that no path
+was looked for in the Go part:
+
+```text
+Language   Component detection   Path analysis
+Go         100% of 2             N/A (2 unsupported)
+Python     100% of 5 (1 partial) 66% of 3 (1 failed, 2 excluded)
+```
+
+The same is in `stats.coverage` of `-o inv.json` and in the web UI under
+*Analysis coverage by language*.
+
+| Count | Meaning |
+|---|---|
+| `analyzed` | processed in full by the method for that language |
+| `partial` | processed with limited support: the JS/TS subset parser, or the pattern fallback for a file that does not parse |
+| `unsupported` | the analysis does not cover the language |
+| `failed` | not parsed, or not read |
+| `excluded` | out of scope for path analysis (test, example, docs, generated), or a required detector is disabled |
+
+`ratio` is `(analyzed + partial) / (analyzed + partial + failed)`, and `null`
+(shown as N/A) when nothing was in scope. It says how many files were
+processed, not how much of what is in them was found.
+
 ### Incomplete analysis in `aibom diff`
 
 A file that stops parsing loses every path in it, and fewer paths look like a
