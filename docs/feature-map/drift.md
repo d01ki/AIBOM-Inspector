@@ -55,7 +55,8 @@ written. An improvement whose evidence is in such a file carries
 
 Comparing a revision with itself produces no changes. A rename or a line move
 is not a change. Fixing one route while breaking another one is two changes,
-not none. Moving input from the instructions to the user message of the same
+not none. A path whose input can no longer be traced is `impact_path_unresolved`,
+never `impact_path_removed`. Moving input from the instructions to the user message of the same
 agent, or adding an approval, is `impact_path_reduced` (Info); a wider tool set
 or another agent is still a new path. `potential` paths are capped at High.
 
@@ -66,6 +67,7 @@ or another agent is still a new path. `potential` paths are capped at High.
 | `pytest tests/test_drift.py tests/test_drift_identical_bom.py` | the matching and gating rules |
 | `pytest tests/test_silent_misses.py` | lost coverage, a second secret, and a swapped path all gate |
 | `pytest tests/test_diff_analysis_quality.py` | both sides' completion state, the incomplete gate, and that a lost path is not called resolved |
+| `pytest tests/test_unresolved_not_removed.py` | an unknown origin is not called a fix, and a constant still is |
 | `pytest tests/test_injection_paths.py` | a tool added to a chat agent gates, and the recommended fix does not |
 | `pytest tests/test_sdk_tools.py` | the SDK's own shell tool gates when it is added, not when it starts asking |
 | smoke: `diff xfile-py-baseline xfile-py-candidate --fail-on high` | the CLI gate fires (exit 1) |
@@ -102,6 +104,7 @@ breaks the demo before anything else.
     "tests/test_drift_identical_bom.py",
     "tests/test_silent_misses.py",
     "tests/test_diff_analysis_quality.py",
+    "tests/test_unresolved_not_removed.py",
     "tests/test_identity.py",
     "tests/test_injection_paths.py",
     "tests/test_sdk_tools.py"

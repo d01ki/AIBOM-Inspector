@@ -175,6 +175,14 @@ when a revision connects that path while the component set remains unchanged,
 `impact_path_unresolved` (never gated) when a privileged prompt with a
 steerable tool gains an input the tracer cannot resolve.
 
+A path is `impact_path_removed` only if its input is now known to be safe, or the
+prompt or its tools are gone. If the prompt is still there and its new origin
+cannot be traced (a database, an external loader), the change is
+`impact_path_unresolved`, with the earlier path under `details.before`. This
+holds for instructions and user messages. The prompt itself is then
+`exposure_unresolved` instead of `exposure_removed`. Both are Info and never
+gated: the candidate is not proven worse, and not proven fixed.
+
 ### Agents steered without owning their instructions
 
 Two more rules use the same tool proof with a weaker way in. A user message is

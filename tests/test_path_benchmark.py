@@ -16,6 +16,7 @@ from benchmark.paths.evaluate import (
     dataset_digest,
     evaluate,
     metrics,
+    observe,
     render_markdown,
     score_case,
     summarize,
@@ -197,3 +198,16 @@ def test_nothing_the_first_run_got_right_is_lost() -> None:
     (good_then, bad_then), (good_now, bad_now) = split(first), split(evaluate())
     assert good_then <= good_now
     assert bad_now <= bad_then
+
+
+@pytest.mark.parametrize("language", ["py", "ts"])
+def test_a_path_that_became_unknown_is_not_scored_as_removed(
+    language: str, tmp_path: Path
+) -> None:
+    """Wrong in the first run; `removed` read like a confirmed fix."""
+    name = f"{language}-proven-to-unresolved"
+    truth = next(t for t in TRUTHS if t["id"] == name)
+    text = (HERE / "cases" / f"{name}.case").read_text(encoding="utf-8")
+    case = score_case(truth, observe(truth, write_case(text, tmp_path)))
+    assert _outcomes(case, "changes") == []
+    assert {u["outcome"] for u in case["undetermined"]} == {"reported"}

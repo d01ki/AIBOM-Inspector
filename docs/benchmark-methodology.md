@@ -94,10 +94,11 @@ committed before the scanner ran on them; no label was changed after.
 
 Not decided, changes: 4 reported, 4 missed. Not evaluated: 1 case (Go).
 
-What it exposed, none of it fixed yet:
+What it exposed. Only the first item is fixed since:
 
 - An instruction that came from a request and now comes from a store is reported
   as `impact_path_removed`, although the new origin is unknown (Python and TS).
+  *Fixed:* it is now `impact_path_unresolved`.
 - A TypeScript file with a syntax error is analyzed as if it were complete.
 - A path is reported as added when the baseline file could not be read; the
   uncertainty is only in the report-level note.
@@ -106,6 +107,10 @@ What it exposed, none of it fixed yet:
 - A dictionary of constant texts selected by user input is reported as a path.
 - `convertToModelMessages(messages)` makes a path `potential`; the label says
   `proven`. By the third rule above, `potential` can be defended too.
+
+With that fix, changes are 0.857 / 0.706 (TP 12, FP 2, FN 5; not decided: 6
+reported, 2 missed) and paths are as before. The fix was written with these cases
+in view, so this is regression evidence, not a new accuracy measurement.
 
 These are synthetic cases by the tool's author, who knows what it can do. They
 show what it gets wrong, and are not an accuracy estimate for real repositories.

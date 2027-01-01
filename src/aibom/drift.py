@@ -23,9 +23,12 @@ from aibom.impact import (
     DIRECT,
     INSTRUCTION,
     ROUTE_LABELS,
+    UNKNOWN,
     ImpactPath,
     build_impact_paths,
     build_unresolved_impacts,
+    is_unresolved,
+    unresolved_impact,
 )
 from aibom.models.analysis import (
     AnalysisQuality,
@@ -45,6 +48,7 @@ class DriftKind(str, Enum):
 
     EXPOSURE_ADDED = "exposure_added"
     EXPOSURE_REMOVED = "exposure_removed"
+    EXPOSURE_UNRESOLVED = "exposure_unresolved"
     IMPACT_PATH_ADDED = "impact_path_added"
     IMPACT_PATH_REMOVED = "impact_path_removed"
     IMPACT_PATH_CHANGED = "impact_path_changed"
@@ -216,11 +220,12 @@ def _compare_exposures(
     baseline: ScanResult,
     candidate: ScanResult,
 ) -> list[DriftChange]:
+    moves = _SinkMoves(baseline, candidate)
     before = {path.prompt_anchor: path for path in build_exposure_paths(baseline.inventory)}
     after = _pair_relocated(
         before,
         {path.prompt_anchor: path for path in build_exposure_paths(candidate.inventory)},
-        _SinkMoves(baseline, candidate),
+        moves,
     )
     changes: list[DriftChange] = []
 
@@ -250,6 +255,26 @@ def _compare_exposures(
 
     for anchor in sorted(before.keys() - after.keys()):
         path = before[anchor]
+        if (slot := moves.unresolved(anchor)) is not None:
+            changes.append(
+                _change(
+                    DriftKind.EXPOSURE_UNRESOLVED,
+                    Severity.INFO,
+                    "Prompt input can no longer be traced",
+                    f"{path.source_kind} reached {path.sink_kind} before. What fills it now "
+                    "could not be resolved statically, so this is not a confirmed fix.",
+                    entity_type=EntityType.PROMPT.value,
+                    before_id=path.prompt_id,
+                    after_id=slot.prompt.id,
+                    before_name=path.prompt_name,
+                    after_name=slot.prompt.name,
+                    before_evidence=path.source_evidence,
+                    after_evidence=slot.prompt.source_evidence,
+                    evidence_level=UNKNOWN,
+                    details=_exposure_details(path),
+                )
+            )
+            continue
         changes.append(
             _change(
                 DriftKind.EXPOSURE_REMOVED,
@@ -309,6 +334,25 @@ class _SinkMoves:
         """The agent that a baseline prompt belongs to in the candidate."""
         slot = self._after.get(anchor)
         return slot.prompt.agent_site if slot is not None else None
+
+    def unresolved(self, anchor: str) -> PromptSlot | None:
+        """The candidate prompt of a baseline one, if its input cannot be traced.
+
+        A path that is gone for this reason was not shown to be fixed.
+        """
+        same = self._after.get(anchor)
+        if same is not None:
+            return same if is_unresolved(same.prompt) else None
+        return next(
+            (
+                slot
+                for slot in self._after.values()
+                if slot.key[1:] == self._before[anchor].key[1:]
+                and is_unresolved(slot.prompt)
+                and self.possible(anchor, slot.anchor)
+            ),
+            None,
+        )
 
     def possible(self, old_anchor: str, new_anchor: str) -> bool:
         old, new = self._before.get(old_anchor), self._after.get(new_anchor)
@@ -390,18 +434,28 @@ def _compare_impacts(
         added.extend(matched[1])
         removed.extend(matched[2])
     changes: list[DriftChange] = []
+    lost_track: set[str] = set()
 
     for path in added:
         stronger = _replaced_path(path, removed, moves)
         if stronger is not None:
+            known = moves.unresolved(stronger.prompt_anchor) is None
             changes.append(
                 _reduced_change(
                     stronger,
                     path,
-                    "Untrusted input moved out of privileged instructions",
-                    f"{path.source_kind} no longer reaches the instructions of the agent with "
-                    f"{', '.join(path.tool_names)}; it is now a user message. The tools are "
-                    "still reachable, at lower severity.",
+                    "Untrusted input moved out of privileged instructions"
+                    if known
+                    else "Untrusted input is now a user message; the instructions are unknown",
+                    (
+                        f"{path.source_kind} no longer reaches the instructions of the agent "
+                        f"with {', '.join(path.tool_names)}; it is now a user message."
+                        if known
+                        else f"{path.source_kind} now reaches the agent with "
+                        f"{', '.join(path.tool_names)} as a user message. The origin of its "
+                        "instructions is unknown, so they may still be controlled."
+                    )
+                    + " The tools are still reachable, at lower severity.",
                 )
             )
             continue
@@ -425,6 +479,33 @@ def _compare_impacts(
         )
 
     for path in removed:
+        slot = None
+        if path.path_class in (INSTRUCTION, DIRECT):
+            slot = moves.unresolved(path.prompt_anchor)
+        if slot is not None and slot.prompt.capabilities:
+            now = unresolved_impact(slot)
+            lost_track.add(now.id)
+            changes.append(
+                _change(
+                    DriftKind.IMPACT_PATH_UNRESOLVED,
+                    Severity.INFO,
+                    "Agent capability path can no longer be traced",
+                    f"{path.source_kind} reached bound tool(s) {', '.join(path.tool_names)} "
+                    f"before. {now.sink_kind} still drives {', '.join(now.tool_names)}, but "
+                    "its input could not be resolved statically. This is not a confirmed "
+                    "fix and is not gated; review it manually.",
+                    entity_type=EntityType.PROMPT.value,
+                    before_id=path.prompt_id,
+                    after_id=now.prompt_id,
+                    before_name=path.prompt_name,
+                    after_name=now.prompt_name,
+                    before_evidence=path.source_evidence,
+                    after_evidence=now.source_evidence or slot.prompt.source_evidence,
+                    evidence_level=now.evidence_level,
+                    details=_impact_details(now) | {"before": _impact_details(path)},
+                )
+            )
+            continue
         changes.append(
             _change(
                 DriftKind.IMPACT_PATH_REMOVED,
@@ -502,7 +583,7 @@ def _compare_impacts(
     known_before = {path.prompt_anchor for path in previous}
     known_semantic = {(path.sink_kind, _impact_signature(path)) for path in previous}
     for path in build_unresolved_impacts(candidate.inventory):
-        if path.prompt_anchor in known_before or (
+        if path.id in lost_track or path.prompt_anchor in known_before or (
             (path.sink_kind, _impact_signature(path)) in known_semantic
         ):
             continue

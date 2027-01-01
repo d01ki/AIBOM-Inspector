@@ -22,7 +22,13 @@ from typing import Any, NamedTuple
 
 from aibom import __version__
 from aibom.drift import DriftChange, DriftKind, compare_scan_results
-from aibom.impact import ImpactPath, build_impact_paths, build_unresolved_impacts
+from aibom.exposure import prompt_slots
+from aibom.impact import (
+    ImpactPath,
+    build_impact_paths,
+    build_unresolved_impacts,
+    unresolved_impact,
+)
 from aibom.models.entities import ToolCapability
 from aibom.policy import analysis_quality
 from aibom.service import ScanResult, run_scan
@@ -169,9 +175,8 @@ def _add_change(
     """Every kind of path change, as rows that appeared and rows that went away."""
     details = change.details
     if change.kind is DriftKind.IMPACT_PATH_UNRESOLVED:
-        path = next(
-            p for p in build_unresolved_impacts(candidate.inventory) if p.id == details["path_id"]
-        )
+        slot = next(s for s in prompt_slots(candidate.inventory) if s.prompt.id == change.after_id)
+        path = unresolved_impact(slot)
         seen.undetermined_changes |= {
             _target(path, item, agents, inventory_site(candidate, path))
             for item in path.capabilities

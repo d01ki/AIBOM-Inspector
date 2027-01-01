@@ -1697,7 +1697,8 @@ function renderVerdicts(drift, privileges, demo) {
   } else {
     box.className = unresolved.length ? "verdict warn" : "verdict ok";
     box.innerHTML = `<p class="verdict-label">ATTACK PATHS (INPUT → TOOL)</p>`
-      + `<p class="verdict-value">Unchanged</p><p class="verdict-note">${unresolved.length
+      + `<p class="verdict-value">${unresolved.some(c => c.before_id)
+        ? "No longer traceable" : "Unchanged"}</p><p class="verdict-note">${unresolved.length
         ? `${unresolved.length} unresolved input(s) to review — not proven either way.`
         : "No new path from untrusted input to privileged instructions or a bound tool."}</p>`;
   }
