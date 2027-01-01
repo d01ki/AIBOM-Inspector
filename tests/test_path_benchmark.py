@@ -9,9 +9,12 @@ from typing import Any
 import pytest
 from benchmark.paths.evaluate import (
     HERE,
+    REPORTS,
     Observed,
     Row,
     agent_lines,
+    dataset_digest,
+    evaluate,
     metrics,
     render_markdown,
     score_case,
@@ -164,3 +167,33 @@ def test_both_languages_cover_every_situation() -> None:
     situations = {"benign", "added", "removed", "unchanged", "unresolved", "unanalyzable"}
     for language in ("python", "typescript"):
         assert {t["situation"] for t in TRUTHS if t["language"] == language} == situations
+
+
+# -- the cases against the current scanner -----------------------------------------------
+
+
+def test_nothing_the_first_run_got_right_is_lost() -> None:
+    """Not a target score: known misses stay visible, and only a step back fails."""
+    first = json.loads((REPORTS / "paths-first-run.json").read_text(encoding="utf-8"))
+    assert first["frozen"] is True
+    assert first["dataset"] == dataset_digest(HERE), (
+        "the cases or labels changed after the first run: freeze a new first run under "
+        "another name and compare with that one"
+    )
+
+    def split(report: dict[str, Any]) -> tuple[set[str], set[str]]:
+        good: set[str] = set()
+        bad: set[str] = set()
+        for case in report["results"]:
+            for item in [*case["rows"], *case["undetermined"]]:
+                outcome = item["outcome"]
+                key = json.dumps([case["id"], {**item, "outcome": ""}], sort_keys=True)
+                if outcome in {"tp", "reported"}:
+                    good.add(key)
+                elif outcome in {"fp", "extra"}:
+                    bad.add(key)
+        return good, bad
+
+    (good_then, bad_then), (good_now, bad_now) = split(first), split(evaluate())
+    assert good_then <= good_now
+    assert bad_now <= bad_then

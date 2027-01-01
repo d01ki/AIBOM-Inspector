@@ -123,6 +123,17 @@ PY
 done
 ```
 
+## Paths and changes
+
+`python -m benchmark.paths.evaluate` scores untrusted-input paths, and what two
+revisions added or removed, on labeled cases in `paths/`. It needs no checkout.
+Rules, first-run numbers and bias: `docs/benchmark-methodology.md`.
+
+To add a case: write `paths/cases/<id>.case` and `paths/ground_truth/<id>.json`
+**before** scanning the code, commit both, run once with a new `--out` name and
+`--freeze`, and point `tests/test_path_benchmark.py` at that report. Keep the
+earlier first run.
+
 ## Competitor comparison
 
 `competitors/compare.py` runs other scanners next to AIBOM Inspector on the
