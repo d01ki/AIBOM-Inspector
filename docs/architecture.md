@@ -81,6 +81,11 @@ trees between detectors and with the cross-file `ProjectIndex`.
 
 ## Exposure paths and behavioral drift
 
+Whether a scan is complete is decided once, in `policy.analysis_quality`, from
+the reason codes the collector records (`ScanStats.incomplete_reasons`). `scan`
+and `diff` gate on it and the drift report carries it for both sides; it never
+changes a severity.
+
 `build_exposure_paths` derives a path only when a prompt is proven
 `user_controlled=True`. A path records the source kind, trust boundary, provider
 sink, prompt role, consuming model, reachability, sanitized resolution steps,

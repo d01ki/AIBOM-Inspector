@@ -26,11 +26,16 @@ from aibom.impact import (
     build_impact_paths,
     build_unresolved_impacts,
 )
-from aibom.models.analysis import Reachability
+from aibom.models.analysis import (
+    AnalysisQuality,
+    AnalysisStatus,
+    IncompleteReason,
+    Reachability,
+)
 from aibom.models.entities import Agent, Entity, EntityType, Model, Package, Prompt, Service, Tool
 from aibom.models.evidence import Evidence
 from aibom.models.findings import Finding, Severity
-from aibom.policy import unanalyzed_code
+from aibom.policy import analysis_quality, unanalyzed_code
 from aibom.service import ScanResult
 
 
@@ -105,6 +110,24 @@ class BomComparison(BaseModel):
     changed: list[str] = Field(default_factory=list)
 
 
+class DriftAnalysisQuality(BaseModel):
+    """How complete each side of the comparison is, independent of the changes."""
+
+    baseline: AnalysisQuality
+    candidate: AnalysisQuality
+    notes: list[str] = Field(
+        default_factory=list,
+        description="What an incomplete side leaves uncertain in this report.",
+    )
+
+    @property
+    def complete(self) -> bool:
+        return (
+            self.baseline.status is AnalysisStatus.COMPLETE
+            and self.candidate.status is AnalysisStatus.COMPLETE
+        )
+
+
 class DriftReport(BaseModel):
     """Complete deterministic comparison of two scan results."""
 
@@ -124,6 +147,10 @@ class DriftReport(BaseModel):
         "an unchanged boundary is not established for them.",
     )
     unanalyzed_files: list[str] = Field(default_factory=list)
+    analysis_quality: DriftAnalysisQuality | None = Field(
+        default=None,
+        description="Completion state of both sides; null in reports saved before it existed.",
+    )
 
 
 def compare_scan_results(baseline: ScanResult, candidate: ScanResult) -> DriftReport:
@@ -145,7 +172,9 @@ def compare_scan_results(baseline: ScanResult, candidate: ScanResult) -> DriftRe
         severity_counts[change.severity.value] += 1
         kind_counts[change.kind.value] += 1
 
-    unanalyzed = unanalyzed_code(candidate.inventory)
+    quality = _analysis_quality(baseline, candidate)
+    unanalyzed = [issue.path for issue in quality.candidate.issues]
+    _mark_unconfirmed(changes, set(unanalyzed))
     # The user message an input was moved to is part of that reduction.
     reduced = {
         change.after_id for change in changes if change.kind is DriftKind.IMPACT_PATH_REDUCED
@@ -153,6 +182,7 @@ def compare_scan_results(baseline: ScanResult, candidate: ScanResult) -> DriftRe
     return DriftReport(
         analysis_incomplete=bool(unanalyzed),
         unanalyzed_files=unanalyzed,
+        analysis_quality=quality,
         baseline_target=baseline.inventory.metadata.target,
         candidate_target=candidate.inventory.metadata.target,
         changes=changes,
@@ -846,6 +876,51 @@ def _finding_text(finding: Finding) -> str:
     return f"{text} ({finding.source_evidence[0].location()})"
 
 
+#: Changes that read as an improvement, so they need the candidate to be analyzed.
+_IMPROVEMENT_KINDS = {
+    DriftKind.EXPOSURE_REMOVED,
+    DriftKind.IMPACT_PATH_REMOVED,
+    DriftKind.IMPACT_PATH_REDUCED,
+    DriftKind.COMPONENT_REMOVED,
+    DriftKind.FINDING_RESOLVED,
+}
+
+
+def _analysis_quality(baseline: ScanResult, candidate: ScanResult) -> DriftAnalysisQuality:
+    quality = DriftAnalysisQuality(
+        baseline=analysis_quality(baseline.inventory),
+        candidate=analysis_quality(candidate.inventory),
+    )
+    if quality.baseline.issues:
+        quality.notes.append(
+            "The baseline was not fully analyzed: a path reported as new may have existed "
+            "before, and what was fixed in those files is not shown."
+        )
+    if quality.candidate.issues:
+        quality.notes.append(
+            "The candidate was not fully analyzed: a path, finding or component that is gone "
+            "is not confirmed as resolved, and a new path in those files is not shown."
+        )
+    return quality
+
+
+def _mark_unconfirmed(changes: list[DriftChange], missed: set[str]) -> None:
+    """Name the unanalyzed files an apparent improvement runs through.
+
+    Only files in the change's own evidence are named.  Anything less direct is
+    left to the report-level note.
+    """
+    for change in changes:
+        if change.kind not in _IMPROVEMENT_KINDS:
+            continue
+        files = {evidence.file for evidence in change.before_evidence}
+        # A removed path has its hops at the top level, a reduced one under "before".
+        path = change.details.get("before", change.details)
+        files |= {node["file"] for node in path.get("nodes", []) if node.get("file")}
+        if unconfirmed := sorted(files & missed):
+            change.details["unconfirmed_files"] = unconfirmed
+
+
 def _compare_coverage(baseline: ScanResult, candidate: ScanResult) -> list[DriftChange]:
     """Source files the baseline was analyzed in and the candidate was not.
 
@@ -888,7 +963,12 @@ def _compare_coverage(baseline: ScanResult, candidate: ScanResult) -> list[Drift
                         kind="file",
                     )
                 ],
-                details={"analyzed_in_baseline": lost},
+                details={
+                    "analyzed_in_baseline": lost,
+                    "reason": candidate.inventory.stats.incomplete_reasons.get(
+                        file, IncompleteReason.UNSPECIFIED
+                    ).value,
+                },
             )
         )
     return changes

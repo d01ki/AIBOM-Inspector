@@ -13,7 +13,7 @@ from typing import TypeVar
 
 from pydantic import BaseModel, Field, PrivateAttr, SerializeAsAny
 
-from aibom.models.analysis import Reachability, ResolutionStep
+from aibom.models.analysis import IncompleteReason, Reachability, ResolutionStep
 from aibom.models.entities import (
     Agent,
     DependencyScope,
@@ -96,6 +96,10 @@ class ScanStats(BaseModel):
     skipped_files: list[str] = Field(
         default_factory=list,
         description="Files not read at all (over the size limit, or unreadable).",
+    )
+    incomplete_reasons: dict[str, IncompleteReason] = Field(
+        default_factory=dict,
+        description="Reason code for each entry of unparsed_files and skipped_files.",
     )
     files_read: list[str] = Field(
         default_factory=list,

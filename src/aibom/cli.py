@@ -51,9 +51,10 @@ from aibom.export.cyclonedx import (
 from aibom.export.sarif import to_sarif_json
 from aibom.impact import ImpactPath, build_impact_paths
 from aibom.inventory import Inventory
+from aibom.models.analysis import AnalysisQuality
 from aibom.models.entities import EntityType
 from aibom.models.findings import Finding, SecurityScore, Severity
-from aibom.policy import production_view, unanalyzed_code
+from aibom.policy import analysis_quality, production_view
 from aibom.report.html import render_html
 from aibom.risk.scoring import headline
 from aibom.service import ScanResult, run_scan
@@ -455,14 +456,27 @@ def scan(
     gate_incomplete = (
         fail_on_incomplete if fail_on_incomplete is not None else config.fail_on_incomplete
     )
-    missed = unanalyzed_code(inventory) if gate_incomplete else []
-    if missed:
-        console.print(
-            f"[red]error:[/red] incomplete analysis: {len(missed)} source file(s) could not "
-            f"be analyzed: {escape(', '.join(missed[:5]))}",
-            soft_wrap=True,
-        )
+    if gate_incomplete and _report_incomplete(analysis_quality(inventory)):
         raise typer.Exit(code=1)
+
+
+def _report_incomplete(quality: AnalysisQuality, side: str = "") -> bool:
+    """Say why ``--fail-on-incomplete`` fails; True when it does."""
+    if not quality.issues:
+        return False
+    console.print(
+        f"[red]error:[/red] incomplete analysis{f' of the {side}' if side else ''}: "
+        f"{quality.incomplete_files} source file(s) could not be analyzed: "
+        f"{_incomplete_files(quality)}",
+        soft_wrap=True,
+    )
+    return True
+
+
+def _incomplete_files(quality: AnalysisQuality) -> str:
+    shown = ", ".join(f"{issue.path} ({issue.reason.value})" for issue in quality.issues[:5])
+    more = len(quality.issues) - 5
+    return escape(shown) + (f" and {more} more" if more > 0 else "")
 
 
 def _stdin_is_tty() -> bool:
@@ -777,6 +791,15 @@ def diff_scans(
             "(info|low|medium|high|critical).",
         ),
     ] = None,
+    fail_on_incomplete: Annotated[
+        bool,
+        typer.Option(
+            "--fail-on-incomplete",
+            help="Exit 1 if a production Python or JS/TS file of either revision could not "
+            "be analyzed (syntax error, over the 2 MB limit, unreadable). Reports are "
+            "written first. Default: list the files only.",
+        ),
+    ] = False,
     min_confidence: Annotated[
         float,
         typer.Option(
@@ -874,6 +897,11 @@ def diff_scans(
             console.print("[red]error:[/red] --agent-sarif requires --agent-privileges")
             raise typer.Exit(code=2)
         _write_or_exit(agent_sarif, privilege_sarif_json(privilege_report), "agent SARIF log")
+    # Evaluated first so its message is printed even when a severity gate fails too.
+    incomplete = False
+    if fail_on_incomplete:
+        incomplete = _report_incomplete(analysis_quality(baseline_result.inventory), "baseline")
+        incomplete |= _report_incomplete(analysis_quality(candidate_result.inventory), "candidate")
     # An `unknown` path change is shown but never gates: it is not a proof.
     if threshold is not None and any(
         change.gates and change.severity.rank >= threshold.rank for change in report.changes
@@ -888,6 +916,8 @@ def diff_scans(
             for change in privilege_report.changes
         )
     ):
+        raise typer.Exit(code=1)
+    if incomplete:
         raise typer.Exit(code=1)
 
 
@@ -1164,23 +1194,30 @@ def _render_drift(report: DriftReport) -> None:
                 f"[yellow]Component BOM changed[/yellow] [dim](+{len(bom.added)} "
                 f"-{len(bom.removed)} ~{len(bom.changed)}; compared: {scope})[/dim]"
             )
+    quality = report.analysis_quality
+    complete = not report.analysis_incomplete and (quality is None or quality.complete)
     if report.security_boundary_changed:
         console.print("[bold red]Security boundary changed[/bold red]")
     else:
         console.print(
-            "[yellow]No boundary change found in the files that could be analyzed[/yellow]"
-            if report.analysis_incomplete
-            else "[green]Security boundary unchanged[/green]"
+            "[green]Security boundary unchanged[/green]"
+            if complete
+            else "[yellow]No boundary change found in the files that could be analyzed[/yellow]"
         )
-    if report.analysis_incomplete:
-        files = report.unanalyzed_files
-        more = f" and {len(files) - 5} more" if len(files) > 5 else ""
+    if quality is not None:
         console.print(
-            f"[yellow]Not analyzed in the candidate:[/yellow] "
-            f"{escape(', '.join(files[:5]))}{more}",
-            soft_wrap=True,
+            f"[dim]Source files not analyzed: baseline {quality.baseline.incomplete_files}, "
+            f"candidate {quality.candidate.incomplete_files}[/dim]"
         )
-    if not report.changes and not report.analysis_incomplete:
+        for side, state in (("baseline", quality.baseline), ("candidate", quality.candidate)):
+            if state.issues:
+                console.print(
+                    f"[yellow]Not analyzed in the {side}:[/yellow] {_incomplete_files(state)}",
+                    soft_wrap=True,
+                )
+        for note in quality.notes:
+            console.print(f"[yellow]note:[/yellow] {note}", soft_wrap=True)
+    if not report.changes and complete:
         console.print("[green]No AI supply-chain or trust-boundary drift detected.[/green]")
     if not report.changes:
         return
@@ -1202,6 +1239,15 @@ def _render_drift(report: DriftReport) -> None:
             location,
         )
     console.print(table)
+    unconfirmed = [c for c in report.changes if c.details.get("unconfirmed_files")]
+    if unconfirmed:
+        files = sorted({file for c in unconfirmed for file in c.details["unconfirmed_files"]})
+        console.print(
+            f"[yellow]Not confirmed as resolved:[/yellow] {len(unconfirmed)} removed or reduced "
+            f"change(s) above run through {escape(', '.join(files))}, which the candidate scan "
+            "could not analyze.",
+            soft_wrap=True,
+        )
     for change in report.changes:
         nodes = change.details.get("nodes") or []
         if change.kind.value not in {"impact_path_added", "impact_path_unresolved"} or not nodes:

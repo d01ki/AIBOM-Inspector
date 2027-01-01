@@ -228,6 +228,9 @@ aibom scan . --fail-on high --fail-on-incomplete
 # compare two revisions; fail when a new high-risk behavior appears
 aibom diff ./baseline ./candidate --output drift.json --fail-on high
 
+# also fail when a source file of either revision could not be analyzed
+aibom diff ./baseline ./candidate -o drift.json --fail-on high --fail-on-incomplete
+
 # checked-in demo: identical model/SDK, but the candidate taints a system prompt
 aibom diff examples/trust-boundary-drift/baseline \
   examples/trust-boundary-drift/candidate --fail-on high
@@ -240,6 +243,62 @@ aibom scan ./app --identity-manifest aibom-identity.yaml -o inv.json  # adds "ag
 
 aibom scan --help   # everything else: confidence filter, detector/rule control, HF cache
 ```
+
+### Incomplete analysis in `aibom diff`
+
+A file that stops parsing loses every path in it, and fewer paths look like a
+fix. `aibom diff` therefore reports how complete each side is, separately from
+what changed. The summary always shows both counts, and names the files:
+
+```text
+Source files not analyzed: baseline 0, candidate 1
+Not analyzed in the candidate: app/main.py (syntax_error)
+```
+
+`--output` holds the same under `analysis_quality`:
+
+```json
+{
+  "analysis_quality": {
+    "baseline": {"status": "complete", "incomplete_files": 0, "issues": []},
+    "candidate": {
+      "status": "incomplete",
+      "incomplete_files": 1,
+      "issues": [{"path": "app/main.py", "reason": "syntax_error"}]
+    },
+    "notes": ["The candidate was not fully analyzed: …"]
+  }
+}
+```
+
+| `reason` | Meaning |
+|---|---|
+| `syntax_error` | the file does not parse |
+| `too_complex` | the parser hit its recursion limit |
+| `file_too_large` | over the 2 MB limit, so not read |
+| `unreadable` | the file could not be opened (permissions, dangling link) |
+| `unspecified` | no reason was recorded (an inventory from an earlier version) |
+
+Both sides count. An incomplete candidate can hide a new path, or make an old
+one look fixed; an incomplete baseline can make an old path look new. A removed
+path, finding or component whose evidence is in a file the candidate scan could
+not analyze carries `details.unconfirmed_files`: it is gone from the report, not
+confirmed as resolved.
+
+| Exit code of `aibom diff` | When |
+|---|---|
+| 0 | no requested gate was violated |
+| 1 | `--fail-on` was met, or `--fail-on-incomplete` was given and either side is incomplete |
+| 2 | the comparison or a report could not be made (missing path, invalid option, unwritable file) |
+
+Requested reports are written before a gate fails the command. Without
+`--fail-on-incomplete` an incomplete side fails nothing by itself, but a file
+that the baseline could analyze and the candidate cannot is still a High change
+for `--fail-on`. `diff` reads no `aibom.toml`, so `fail_on_incomplete` there
+applies to `scan` only; pass the flag. A value that could not be resolved in a
+file that was analyzed is `unknown`, not incomplete, and never fails this gate.
+Test, example and docs files, `*.min.js`, `*.d.ts` and ignored directories are
+not counted.
 
 ### Configuration (organization policy as code)
 

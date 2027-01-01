@@ -37,6 +37,44 @@ class ValueResolution(str, Enum):
     UNRESOLVED = "unresolved"
 
 
+class IncompleteReason(str, Enum):
+    """Why no path was looked for in a source file."""
+
+    SYNTAX_ERROR = "syntax_error"
+    TOO_COMPLEX = "too_complex"  # the parser hit its recursion limit
+    FILE_TOO_LARGE = "file_too_large"
+    UNREADABLE = "unreadable"
+    UNSPECIFIED = "unspecified"  # recorded by a version that kept no reason
+
+
+class AnalysisStatus(str, Enum):
+    """Whether every file in the analysis scope was analyzed."""
+
+    COMPLETE = "complete"
+    INCOMPLETE = "incomplete"
+
+
+class AnalysisIssue(BaseModel):
+    """One source file that was not analyzed."""
+
+    path: str = Field(description="Relative to the scan root.")
+    reason: IncompleteReason
+
+
+class AnalysisQuality(BaseModel):
+    """Completion state of one scan; says nothing about what the scan found.
+
+    ``complete`` means no in-scope file failed to parse or to be read.  It is
+    not a claim that every construct in those files is supported.
+    """
+
+    status: AnalysisStatus = AnalysisStatus.COMPLETE
+    incomplete_files: int = Field(default=0, description="Number of distinct files.")
+    issues: list[AnalysisIssue] = Field(
+        default_factory=list, description="One entry per file, ordered by path."
+    )
+
+
 class UsageState(BaseModel):
     """Lifecycle states kept separate to avoid treating an import as execution."""
 

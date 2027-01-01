@@ -102,6 +102,11 @@
   `aibom diff` reports a file the baseline could analyze and the candidate
   cannot as a High change. The JS/TS parser is tolerant and never reports a
   syntax error, so a badly broken JS/TS file is analyzed in part, silently.
+- `analysis_quality` in a drift report (`complete` / `incomplete`) only says
+  whether every production Python and JS/TS file was read and parsed. `complete`
+  does not mean that every construct in them is supported, that other languages
+  had path analysis, or that nothing was missed. A directory that cannot be
+  listed is skipped and not counted.
 - An agent is followed from its run call to `Agent(...)` through assignments,
   imports and factories (in JS/TS, a factory with one `return`). Not followed: an
   agent passed as a parameter

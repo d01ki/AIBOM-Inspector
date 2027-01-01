@@ -12,7 +12,7 @@ and content, so a second one counts as new.
 
 ## Entry points
 
-- CLI: `aibom diff <baseline> <candidate> [--fail-on SEV] [-o drift.json]
+- CLI: `aibom diff <baseline> <candidate> [--fail-on SEV] [--fail-on-incomplete] [-o drift.json]
   [--agent-privileges]`, and `aibom demo` (the bundled 5-step talk demo).
 - API: `POST /api/diff` (two refs of one repo), `POST /api/diff/demo`.
 - UI: the compare view and the hero demo buttons.
@@ -46,6 +46,11 @@ A file the baseline could analyze and the candidate cannot (syntax error, over
 the size cap) is an `analysis_incomplete` change at High. A new file that cannot
 be analyzed is Medium. The report then never says "boundary unchanged".
 
+`analysis_quality` states both sides' unanalyzed files and reason codes, and
+`--fail-on-incomplete` exits 1 when either side has one, after the reports are
+written. An improvement whose evidence is in such a file carries
+`details.unconfirmed_files`. A missing path or an unwritable report exits 2.
+
 ## Boundaries
 
 Comparing a revision with itself produces no changes. A rename or a line move
@@ -60,6 +65,7 @@ or another agent is still a new path. `potential` paths are capped at High.
 |---|---|
 | `pytest tests/test_drift.py tests/test_drift_identical_bom.py` | the matching and gating rules |
 | `pytest tests/test_silent_misses.py` | lost coverage, a second secret, and a swapped path all gate |
+| `pytest tests/test_diff_analysis_quality.py` | both sides' completion state, the incomplete gate, and that a lost path is not called resolved |
 | `pytest tests/test_injection_paths.py` | a tool added to a chat agent gates, and the recommended fix does not |
 | `pytest tests/test_sdk_tools.py` | the SDK's own shell tool gates when it is added, not when it starts asking |
 | smoke: `diff xfile-py-baseline xfile-py-candidate --fail-on high` | the CLI gate fires (exit 1) |
@@ -95,6 +101,7 @@ breaks the demo before anything else.
     "tests/test_drift.py",
     "tests/test_drift_identical_bom.py",
     "tests/test_silent_misses.py",
+    "tests/test_diff_analysis_quality.py",
     "tests/test_injection_paths.py",
     "tests/test_sdk_tools.py"
   ],
@@ -112,6 +119,13 @@ breaks the demo before anything else.
       "cmd": ["{py}", "-m", "aibom.cli", "diff", "tests/fixtures/xfile-py-baseline",
               "tests/fixtures/xfile-py-baseline", "-q", "--fail-on", "high"],
       "expect_exit": 0
+    },
+    {
+      "name": "complete revisions pass the incomplete gate",
+      "cmd": ["{py}", "-m", "aibom.cli", "diff", "tests/fixtures/xfile-py-baseline",
+              "tests/fixtures/xfile-py-baseline", "--fail-on-incomplete"],
+      "expect_exit": 0,
+      "expect_output": "baseline 0, candidate 0"
     },
     {
       "name": "offline talk demo",

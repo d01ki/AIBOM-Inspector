@@ -34,7 +34,12 @@ from aibom.detectors.secrets import (
     redact,
 )
 from aibom.inventory import Inventory
-from aibom.models.analysis import ConfidenceFactors, UsageState, ValueResolution
+from aibom.models.analysis import (
+    ConfidenceFactors,
+    IncompleteReason,
+    UsageState,
+    ValueResolution,
+)
 from aibom.models.entities import (
     Agent,
     Dataset,
@@ -301,6 +306,13 @@ def _model_provider(name: str) -> str:
     return "huggingface"
 
 
+def _parse_failure(error: Exception) -> IncompleteReason:
+    # A NUL byte is a ValueError before Python 3.12 and a SyntaxError after.
+    if isinstance(error, RecursionError):
+        return IncompleteReason.TOO_COMPLEX
+    return IncompleteReason.SYNTAX_ERROR
+
+
 class RepoCollector(Collector):
     """Scan a repository/local directory for AI supply-chain components."""
 
@@ -466,10 +478,12 @@ class RepoCollector(Collector):
             size = path.stat().st_size
             if size > _MAX_FILE_BYTES:
                 inventory.stats.skipped_files.append(rel)
+                inventory.stats.incomplete_reasons[rel] = IncompleteReason.FILE_TOO_LARGE
                 return
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             inventory.stats.skipped_files.append(rel)
+            inventory.stats.incomplete_reasons[rel] = IncompleteReason.UNREADABLE
             return
         inventory.stats.files_scanned += 1
         inventory.stats.files_read.append(rel)
@@ -495,6 +509,7 @@ class RepoCollector(Collector):
                 location = f"{rel}:{line}" if line else rel
                 inventory.stats.parse_errors.append(f"{location}: {python}")
                 inventory.stats.unparsed_files.append(rel)
+                inventory.stats.incomplete_reasons[rel] = _parse_failure(python)
             elif isinstance(python, PythonModule):
                 structured_python = True
                 context = ScanContext(
@@ -520,6 +535,7 @@ class RepoCollector(Collector):
             if isinstance(javascript, Exception):
                 inventory.stats.parse_errors.append(f"{rel}: {javascript}")
                 inventory.stats.unparsed_files.append(rel)
+                inventory.stats.incomplete_reasons[rel] = _parse_failure(javascript)
             elif isinstance(javascript, JsModule):
                 context = ScanContext(
                     root=self.root,
