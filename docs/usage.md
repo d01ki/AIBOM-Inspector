@@ -276,6 +276,49 @@ default the serial is derived from the content: a rescan of unchanged code gives
 the same pair, any difference gives another. The property `aibom:bom_series`
 holds the serial per scan target that earlier versions wrote.
 
+### What is known about a model
+
+Each model in `-o inv.json` keeps what the code asks for apart from what was
+found out, and says why a field is empty.
+
+| Field | Meaning |
+|---|---|
+| `provider`, `name` | who supplies the model, and its id there |
+| `references[]` | each call: `file`, `line`, `requested_version`, `kind`, `deployment_id` |
+| `version_kind` | the weakest `kind` over all calls, see below |
+| `resolved_revision` | the commit the hub returned for the requested version (`--resolve`) |
+| `digest` | SHA-256 of a weight file in the repository, or the one in its Git LFS pointer |
+| `base_models`, `datasets`, `license` | from the model card (`--resolve`); the base model also from a local `adapter_config.json` |
+| `facts.<field>` | `status` (`declared`, `reported`, `confirmed`, `unavailable`), and a `source` or a `reason` |
+
+| `kind` | Example | Fixed? |
+|---|---|---|
+| `commit` | `revision="<40 hex digits>"` | yes |
+| `provider_snapshot` | `gpt-4o-2024-08-06` | by the provider's promise only |
+| `mutable` | `revision="main"`, a tag, a short hash, `-latest`, an Azure deployment | no |
+| `unspecified` | `gpt-4o`, no `revision=` | no |
+| `unresolved` | `revision=pick()` | not known |
+
+`revision_pinned` is true only if **every** call asks for a full commit. Until
+now any `revision=` counted, `"main"` included, and one pinned call hid the
+others, so TDR-002 can report models it did not before.
+
+```bash
+aibom scan . -o inv.json -c bom.json
+aibom conformance bom.json --fail-on-broken-references
+```
+
+Exit code 1 if a reference in the BOM names a component that is not in it, or
+two components share a `bom-ref`; 0 otherwise. Without the flag they are only
+listed. The official schema does not check this.
+
+In CycloneDX, `version` and the purl version are set only for a commit that all
+calls share. The base model is in `pedigree.ancestors`, datasets in
+`modelCard.modelParameters.datasets`, the digest in `hashes`, and the rest in
+`aibom:*` properties (`aibom:requested_version`, `aibom:version_kind`,
+`aibom:resolved_revision`, `aibom:deployment_id`, `aibom:fact_source`,
+`aibom:unavailable`).
+
 ### Analysis coverage
 
 `aibom scan` shows, per language, how many source files each analysis covered.

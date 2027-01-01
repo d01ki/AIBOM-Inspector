@@ -21,7 +21,7 @@ evaluates the deterministic risk rules and score. It reads the scanned code but
 ## Source
 
 `src/aibom/service.py`, `cli.py`, `config.py`, `coverage.py`, `identity.py`,
-`prompts.py`, `policy.py`, `inventory.py`,
+`model_facts.py`, `prompts.py`, `policy.py`, `inventory.py`,
 `tools.py`, `exposure.py`, `impact.py`, `spdx.py`, `collectors/repo.py`,
 `collectors/walk.py` (the one repository walk every collector shares),
 `collectors/base.py`, `detectors/**`, `models/**`, `risk/**`.
@@ -89,6 +89,9 @@ Command lines, exit codes, stdout and stderr logs, and `inv.json`.
 - `tests/test_silent_misses.py` holds programs that used to be reported clean
   because the scanner had not understood them, each with a negative twin. Add
   the next one there.
+- "Has a `revision=`" taken for "is fixed": `revision="main"` passed TDR-002, and
+  one pinned call hid an unpinned one of the same model. The verdict is the
+  weakest over `Model.references` (`test_one_pinned_call_does_not_pin_the_other`).
 - An id with a line number in it used for matching: moving an agent by two lines
   was one component added and one removed, and the BOM "changed". Match by
   `identity.logical_keys` (`test_moving_an_agent_is_not_drift`).
@@ -135,6 +138,7 @@ Command lines, exit codes, stdout and stderr logs, and `inv.json`.
     "src/aibom/config.py",
     "src/aibom/coverage.py",
     "src/aibom/identity.py",
+    "src/aibom/model_facts.py",
     "src/aibom/prompts.py",
     "src/aibom/policy.py",
     "src/aibom/inventory.py",
@@ -180,6 +184,7 @@ Command lines, exit codes, stdout and stderr logs, and `inv.json`.
     "tests/test_scan_stats.py",
     "tests/test_analysis_coverage.py",
     "tests/test_identity.py",
+    "tests/test_model_facts.py",
     "tests/test_provenance.py",
     "tests/test_analysis_scope.py",
     "tests/test_precision.py",

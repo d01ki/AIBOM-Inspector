@@ -34,6 +34,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from aibom.compliance.references import ReferenceProblem, reference_problems
+
 CISA_2026_REFERENCE = (
     "https://www.cisa.gov/resources-tools/resources/"
     "2026-minimum-elements-software-bill-materials-sbom"
@@ -119,6 +121,11 @@ class MinimumElementsReport(BaseModel):
     components: int
     transitive_components: int
     elements: list[ElementResult]
+    reference_problems: list[ReferenceProblem] = Field(
+        default_factory=list,
+        description="References to components that are not in the document. Not a minimum "
+        "element, so it does not affect `conformant`.",
+    )
 
     @property
     def conformant(self) -> bool:
@@ -482,6 +489,7 @@ def evaluate_cyclonedx(doc: dict[str, Any]) -> MinimumElementsReport:
             1 for c in components if _property(c, "aibom:dependency_scope") == "transitive"
         ),
         elements=results,
+        reference_problems=reference_problems(doc),
     )
 
 

@@ -370,6 +370,10 @@ def _merge_entity(into: Entity, other: Entity) -> None:
         into.revision_pinned = into.revision_pinned or other.revision_pinned
         into.environment_variable = into.environment_variable or other.environment_variable
         _extend_unique(into.formats, other.formats)
+        _extend_unique(into.references, other.references)
+        _extend_unique(into.base_models, other.base_models)
+        into.digest = into.digest or other.digest
+        into.facts = {**other.facts, **into.facts}
     elif isinstance(into, Service) and isinstance(other, Service):
         into.endpoint = into.endpoint or other.endpoint
     elif isinstance(into, Agent) and isinstance(other, Agent):

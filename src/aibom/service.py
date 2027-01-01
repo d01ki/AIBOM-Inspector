@@ -21,6 +21,7 @@ from aibom.coverage import analysis_coverage
 from aibom.identity import assign_ids, new_run_id
 from aibom.inventory import Inventory, ScanMetadata
 from aibom.linking import link_components
+from aibom.model_facts import finalize_models
 from aibom.models.findings import Finding, SecurityScore
 from aibom.policy import production_view
 from aibom.provenance import read_commit, source_url_template
@@ -110,6 +111,7 @@ def run_scan(
         HuggingFaceResolver(client).resolve(inventory)
 
     apply_confidence_filter(inventory, min_confidence)
+    finalize_models(inventory)
     assign_ids(inventory)
 
     report("risk")

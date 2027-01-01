@@ -43,6 +43,9 @@ Prompt bodies never appear in any artifact (hashes only).
 Two different BOMs never share `serialNumber` and `version`; the same content
 gives the same pair (`tests/test_identity.py`).
 
+A branch or tag is never the `version` of a model component. Every `ref` in our
+own BOM is defined in it; `conformance` lists those that are not.
+
 ## How to verify
 
 | Check | Proves |
@@ -79,6 +82,7 @@ NOT RUN rather than PASS.
     "tests/test_cyclonedx.py",
     "tests/test_cyclonedx_schema.py",
     "tests/test_identity.py",
+    "tests/test_model_facts.py",
     "tests/test_sarif.py",
     "tests/test_minimum_elements.py"
   ],
@@ -92,7 +96,8 @@ NOT RUN rather than PASS.
     },
     {
       "name": "own BOM passes CISA 2026 conformance",
-      "cmd": ["{py}", "-m", "aibom.cli", "conformance", "{out}/bom.json", "--fail-on-missing"],
+      "cmd": ["{py}", "-m", "aibom.cli", "conformance", "{out}/bom.json", "--fail-on-missing",
+              "--fail-on-broken-references"],
       "expect_exit": 0
     }
   ],

@@ -111,6 +111,7 @@ def test_models_carry_a_purl_and_a_version() -> None:
     from aibom.models.entities import Model
     from aibom.models.evidence import Evidence
 
+    commit = "abc123" + "0" * 34  # a short hash is not a fixed version
     ev = Evidence(
         file="app.py", line_start=1, line_end=1, snippet="x", matched_pattern="p"
     )
@@ -119,7 +120,7 @@ def test_models_carry_a_purl_and_a_version() -> None:
         Model(
             name="acme/llama-7b",
             provider="huggingface",
-            revision="abc123",
+            revision=commit,
             revision_pinned=True,
             license="Apache-2.0",
             author="acme",
@@ -128,8 +129,8 @@ def test_models_carry_a_purl_and_a_version() -> None:
     )
     doc = to_cyclonedx(inv)
     model = _component(doc, "acme/llama-7b")
-    assert model["version"] == "abc123"
-    assert model["purl"] == "pkg:huggingface/acme/llama-7b@abc123"
+    assert model["version"] == commit
+    assert model["purl"] == f"pkg:huggingface/acme/llama-7b@{commit}"
     assert model["supplier"] == {"name": "acme"}
     assert model["licenses"] == [{"license": {"id": "Apache-2.0"}}]
     # Weights are never downloaded, so the digest gap is declared.

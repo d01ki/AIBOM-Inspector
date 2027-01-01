@@ -19,6 +19,7 @@ from aibom.models.analysis import (
 )
 from aibom.models.entities import Dataset, Model, Service
 from aibom.models.evidence import Evidence
+from aibom.models.model_facts import is_commit, model_reference
 
 _SENSITIVE_VALUE = re.compile(
     r"(?i)(?:^sk-(?:ant-)?[A-Za-z0-9_-]{12,}$|password|api[_-]?key|secret|bearer\s+)"
@@ -105,7 +106,8 @@ def model_entity(
     detector_id: str,
     provider: str,
     pattern: str,
-    revision: str | None = None,
+    revision: RequestedRevision | None = None,
+    deployment_id: str | None = None,
 ) -> Model:
     module = require_python(context)
     resolved = argument.value
@@ -155,11 +157,25 @@ def model_entity(
             and step.line is not None
             and step.line != model_evidence.line_start
         )
+    if deployment_id is not None and _looks_sensitive(deployment_id):
+        deployment_id = None
+    requested = revision or RequestedRevision()
     return Model(
         name=name,
         provider=provider,
-        revision=revision,
-        revision_pinned=revision is not None,
+        revision=requested.value,
+        revision_pinned=is_commit(requested.value),
+        references=[
+            model_reference(
+                context.relative_path,
+                call.lineno,
+                name,
+                provider,
+                revision=requested.value,
+                revision_unresolved=requested.unresolved,
+                deployment_id=deployment_id,
+            )
+        ],
         environment_variable=resolved.environment_variable,
         source_evidence=all_evidence,
         detector_ids=[detector_id],
@@ -296,12 +312,22 @@ def root_name(node: ast.AST) -> str | None:
     return current.id if isinstance(current, ast.Name) else None
 
 
-def revision_value(call: ast.Call, resolver: ValueResolver) -> str | None:
+@dataclass(frozen=True)
+class RequestedRevision:
+    """The ``revision=`` of a call; ``unresolved`` if it has one we cannot read."""
+
+    value: str | None = None
+    unresolved: bool = False
+
+
+def revision_value(call: ast.Call, resolver: ValueResolver) -> RequestedRevision:
     expression = argument_node(call, ("revision",))
     if expression is None:
-        return None
+        return RequestedRevision()
     resolved = resolver.resolve(expression)
-    return str(resolved.value) if resolved.resolved and resolved.value is not None else None
+    if not resolved.resolved:
+        return RequestedRevision(unresolved=True)
+    return RequestedRevision(None if resolved.value is None else str(resolved.value))
 
 
 def safe_endpoint(value: object | None) -> str | None:

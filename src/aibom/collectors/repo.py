@@ -34,6 +34,7 @@ from aibom.detectors.secrets import (
     redact,
 )
 from aibom.inventory import Inventory
+from aibom.model_facts import describe_weight_file
 from aibom.models.analysis import (
     ConfidenceFactors,
     IncompleteReason,
@@ -51,6 +52,7 @@ from aibom.models.entities import (
     Service,
 )
 from aibom.models.evidence import Evidence
+from aibom.models.model_facts import is_commit, model_reference
 from aibom.models.signals import RiskSignal
 from aibom.tools import link_tools
 
@@ -137,6 +139,7 @@ _RE_STRING = re.compile(r"""['"]([^'"]+)['"]""")
 _RE_PIPELINE_MODEL = re.compile(r"""model\s*=\s*['"]([A-Za-z0-9._\-/]+/[A-Za-z0-9._\-]+)['"]""")
 _RE_HF_URL = re.compile(r"""huggingface\.co/([A-Za-z0-9][\w\-.]*/[\w\-.]+)""")
 _RE_REPO_ID = re.compile(r"""repo_id\s*=\s*['"]([^'"]+)['"]""")
+_RE_REVISION_ARG = re.compile(r"""\brevision\s*=\s*(?!None\b|['"=])""")
 _RE_REVISION = re.compile(r"""revision\s*=\s*['"]([^'"]+)['"]""")
 _RE_LOAD_DATASET = re.compile(r"""load_dataset\(\s*['"]([^'"]+)['"]""")
 _RE_LLM_MODEL = re.compile(r"""['"]((?:gpt-|o1|o3|o4|chatgpt-|claude-)[A-Za-z0-9._\-]+)['"]""")
@@ -455,22 +458,22 @@ class RepoCollector(Collector):
             detector_id="generic.weight-file",
             kind="file",
         )
-        inventory.add_entity(
-            Model(
-                name=rel,
-                provider="local",
-                formats=[fmt],
-                source_evidence=[ev],
-                detector_ids=["generic.weight-file"],
-                usage=UsageState(declared=True),
-                confidence_factors=ConfidenceFactors(
-                    syntax_confidence=_WEIGHT_SUFFIXES[suffix],
-                    value_resolution_confidence=1.0,
-                ),
-                source_contexts=[classify_source_context(rel)],
-                value_resolution=ValueResolution.RESOLVED,
-            )
+        model = Model(
+            name=rel,
+            provider="local",
+            formats=[fmt],
+            source_evidence=[ev],
+            detector_ids=["generic.weight-file"],
+            usage=UsageState(declared=True),
+            confidence_factors=ConfidenceFactors(
+                syntax_confidence=_WEIGHT_SUFFIXES[suffix],
+                value_resolution_confidence=1.0,
+            ),
+            source_contexts=[classify_source_context(rel)],
+            value_resolution=ValueResolution.RESOLVED,
         )
+        describe_weight_file(model, path)
+        inventory.add_entity(model)
 
     # -- text scanner ----------------------------------------------------------
 
@@ -745,6 +748,7 @@ class RepoCollector(Collector):
 
         revision_match = _RE_REVISION.search(line)
         revision = revision_match.group(1) if revision_match else None
+        revision_unresolved = revision is None and _RE_REVISION_ARG.search(line) is not None
 
         # models — repo_id / pipeline(model=) / HF url (from_pretrained is multiline)
         model_patterns = (
@@ -765,7 +769,17 @@ class RepoCollector(Collector):
                         name=name,
                         provider=_model_provider(name),
                         revision=revision,
-                        revision_pinned=revision is not None,
+                        revision_pinned=is_commit(revision),
+                        references=[
+                            model_reference(
+                                rel,
+                                lineno,
+                                name,
+                                _model_provider(name),
+                                revision=revision,
+                                revision_unresolved=revision_unresolved,
+                            )
+                        ],
                         source_evidence=[ev(pat, line, conf)],
                     )
                 )
@@ -904,7 +918,19 @@ class RepoCollector(Collector):
                     name=name,
                     provider=_model_provider(name),
                     revision=revision,
-                    revision_pinned=revision is not None,
+                    revision_pinned=is_commit(revision),
+                    references=[
+                        model_reference(
+                            rel,
+                            lineno,
+                            name,
+                            _model_provider(name),
+                            revision=revision,
+                            revision_unresolved=(
+                                revision is None and _RE_REVISION_ARG.search(args) is not None
+                            ),
+                        )
+                    ],
                     source_evidence=[
                         Evidence(
                             file=rel,

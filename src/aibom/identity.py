@@ -105,6 +105,11 @@ def declared_fields(entity: Entity) -> dict[str, Any]:
             "revision": entity.revision,
             "revision_pinned": entity.revision_pinned,
             "formats": sorted(entity.formats),
+            "requested_versions": sorted(
+                {r.requested_version or r.kind.value for r in entity.references}
+            ),
+            "deployment_ids": entity.deployment_ids,
+            "digest": entity.digest,
         }
     if isinstance(entity, Package):
         return {
@@ -144,6 +149,8 @@ def _version_id(entity: Entity) -> str | None:
         ):
             return None
         content = {"content_hash": entity.content_hash}
+    elif isinstance(entity, Model) and entity.provider == "local" and entity.digest is None:
+        return None  # a path says nothing about the weights behind it
     elif isinstance(entity, Package):
         content["content_hash"] = entity.content_hash
     return "version:" + _digest((entity.asset_id or "", _canonical(content)))

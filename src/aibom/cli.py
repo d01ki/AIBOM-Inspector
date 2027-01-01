@@ -972,6 +972,14 @@ def conformance(
             "(a declared known unknown is not a failure).",
         ),
     ] = False,
+    fail_on_broken_references: Annotated[
+        bool,
+        typer.Option(
+            "--fail-on-broken-references",
+            help="Exit non-zero if a reference names a component that is not in the SBOM, "
+            "or two components share a bom-ref.",
+        ),
+    ] = False,
 ) -> None:
     """Check a CycloneDX SBOM against the CISA 2026 SBOM minimum elements.
 
@@ -994,12 +1002,18 @@ def conformance(
         raise typer.Exit(code=2) from None
 
     _render_minimum_elements(report, detailed=True)
+    for problem in report.reference_problems:
+        console.print(
+            f"{problem.kind} reference: {problem.ref} at {problem.location}", markup=False
+        )
     if output is not None:
         _write_or_exit(
             output,
             json.dumps(report.to_dict(), indent=2, ensure_ascii=False),
             "SBOM minimum-elements report",
         )
+    if fail_on_broken_references and report.reference_problems:
+        raise typer.Exit(code=1)
     if fail_on_missing and not report.conformant:
         raise typer.Exit(code=1)
 

@@ -58,6 +58,10 @@ Upstream API shape changes are only caught by the manual live check.
 
 What broke before, and the check that now holds it:
 
+- Metadata of the default branch was recorded whatever revision the code asked
+  for, and a failed lookup left no trace. The requested revision is fetched, and
+  `facts` keeps the reason (`tests/test_model_facts.py`). A revision comes from
+  scanned code: `_is_revision` limits what can enter the URL and the cache path.
 - A reply cut off mid-body raised `http.client.IncompleteRead`, which is
   neither `URLError` nor `OSError`, so it escaped both clients and failed the
   whole scan (HTTP 500 from the server) instead of leaving the entity
@@ -78,6 +82,7 @@ What broke before, and the check that now holds it:
   ],
   "tests": [
     "tests/test_hf_resolver.py",
+    "tests/test_model_facts.py",
     "tests/test_osv.py"
   ],
   "smoke": [],

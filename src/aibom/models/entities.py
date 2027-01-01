@@ -21,6 +21,7 @@ from aibom.models.analysis import (
     ValueResolution,
 )
 from aibom.models.evidence import Evidence
+from aibom.models.model_facts import ModelFact, ModelReference, VersionKind
 
 _RE_HF_REPO_ID = re.compile(r"[A-Za-z0-9][\w\-.]*/[\w\-.]+", re.ASCII)
 
@@ -127,8 +128,31 @@ class Model(Entity):
 
     type: EntityType = EntityType.MODEL
     provider: str | None = Field(default=None, description="e.g. 'huggingface', 'openai'.")
-    revision: str | None = Field(default=None, description="Pinned commit/tag, if any.")
-    revision_pinned: bool = Field(default=False)
+    revision: str | None = Field(
+        default=None, description="First revision a call asks for: a commit, or a branch or tag."
+    )
+    revision_pinned: bool = Field(
+        default=False, description="Every call asks for a full commit hash."
+    )
+    references: list[ModelReference] = Field(
+        default_factory=list, description="The calls that name the model, each with its version."
+    )
+    version_kind: VersionKind | None = Field(
+        default=None, description="The weakest version kind over all calls."
+    )
+    resolved_revision: str | None = Field(
+        default=None,
+        description="Commit the hub returned for the requested version at lookup time.",
+    )
+    digest: str | None = Field(default=None, description="SHA-256 of a local weight file.")
+    base_models: list[str] = Field(default_factory=list, description="Models it is derived from.")
+    datasets: list[str] = Field(
+        default_factory=list, description="Training datasets, by the publisher's account."
+    )
+    facts: dict[str, ModelFact] = Field(
+        default_factory=dict,
+        description="Per field: where the value comes from, or why there is none.",
+    )
     formats: list[str] = Field(
         default_factory=list, description="Serialization formats seen (safetensors, gguf, pickle…)."
     )
@@ -146,6 +170,11 @@ class Model(Entity):
         default=None,
         description="Environment variable supplying the model when statically identifiable.",
     )
+
+    @property
+    def deployment_ids(self) -> list[str]:
+        """Names of provider deployments; which model one serves is not in the code."""
+        return sorted({r.deployment_id for r in self.references if r.deployment_id})
 
     def provider_key(self) -> str | None:
         return self.provider

@@ -15,6 +15,14 @@
   same kind *before* another one in the file shifts the ids of the later ones, and
   renaming a file changes the ids of the prompts, agents and tools in it.
   An asset first seen without a provider gets another `asset_id` once one is known.
+- Model facts: an Azure deployment is recognized in Python only
+  (`AzureOpenAI`, `AzureChatOpenAI`), and not for a client kept in an attribute
+  such as `self.client`. A deployment name does not say which model it serves.
+- `resolved_revision` is the hub's answer at lookup time. An `--hf-cache` entry
+  has no expiry, so for a branch it can be an old one. Entries cached without a
+  commit hash have the reason `not_reported`.
+- License, base models and datasets from a model card are the publisher's claims.
+  Nothing checks them. Weight files over 100 MB are not hashed.
 - `stats.coverage` counts files, by extension, as analyzed, partial,
   unsupported, failed or excluded. It is **not a detection rate**: 100% means
   every in-scope file was processed, not that everything in it was found.

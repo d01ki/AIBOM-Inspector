@@ -15,6 +15,7 @@ from aibom.inventory import Inventory
 from aibom.models.entities import Dataset, EntityType, Model, Package, Prompt, Service
 from aibom.models.evidence import Evidence
 from aibom.models.findings import Finding, RiskCategory, Severity
+from aibom.models.model_facts import VersionKind
 from aibom.spdx import is_known_license, is_spdx
 
 Rule = Callable[[Inventory], list[Finding]]
@@ -92,6 +93,14 @@ def tdr_001_pickle_weights(inv: Inventory) -> list[Finding]:
 # ── TDR-002 — unpinned revision ──────────────────────────────────────────────
 
 
+def _floating(model: Model) -> str:
+    """Name a branch or tag, so that `revision="main"` is not read as a false alarm."""
+    named = {
+        r.requested_version for r in model.references if r.kind is VersionKind.MUTABLE
+    } - {None}
+    return f" ({', '.join(sorted(map(repr, named)))} can be moved)" if named else ""
+
+
 def tdr_002_unpinned_revision(inv: Inventory) -> list[Finding]:
     out: list[Finding] = []
     for m in _models(inv):
@@ -104,8 +113,8 @@ def tdr_002_unpinned_revision(inv: Inventory) -> list[Finding]:
                 severity=Severity.MEDIUM,
                 category=RiskCategory.INTEGRITY,
                 description=(
-                    f"'{m.name}' is referenced without a pinned revision/commit; the "
-                    "resolved weights can change silently upstream."
+                    f"'{m.name}' is referenced without a pinned revision/commit"
+                    f"{_floating(m)}; the resolved weights can change silently upstream."
                 ),
                 remediation="Pin `revision=<commit-sha>` in the model load call.",
                 entity_id=m.id,
