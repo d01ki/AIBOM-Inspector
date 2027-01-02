@@ -3,23 +3,30 @@
 ## Overview
 
 A dependency-free page with no build step (`web/index.html`, `app.css`,
-`app.js`) that drives the API. It contains the scan form, the result tabs (agent security,
-findings, Dependencies, inventory, exports), the compare and drift view, and
-the hero demos. It also works when served from GitHub Pages with a separate
+`app.js`, `fonts.css`) that drives the API. Two views: *Analyze* (form, five numbers,
+AI usage map, Inventory, Findings, Dependencies, and the rest under *More*) and
+*Security Drift* (form, three numbers, each path before and after, source change,
+folded details). One demo is offered on both. [ui-redesign.md](../ui-redesign.md)
+has the design decisions. It also works when served from GitHub Pages with a separate
 backend (`?api=`).
 
 ## Entry points
 
 `aibom serve`, then `http://localhost:8000/`. `?repo=<url>` pre-fills the
-form and starts the scan, `?demo=1` runs the bundled demo, and `?api=<url>`
+form and starts the scan, and `?api=<url>`
 offers a backend: the address is prefilled under *Advanced* and used only
 after the visitor chooses *Use this backend*; nothing starts automatically
 until then. A backend other than the page's own origin is always named
 under the scan form.
 
+The page has one demo, *Explore demo* (`?demo=drift`). The other bundled fixtures have
+no button, they are test assets: `?demo=1` (sample scan), `typescript`, `fixed`,
+`typescript-fixed`, `policy` and `mcp`.
+
 ## Source
 
-`web/index.html`, `web/app.css`, `web/app.js`, `web/favicon.svg`.
+`web/index.html`, `web/app.css`, `web/fonts.css`, `web/app.js`, `web/favicon.svg`,
+`web/fonts/` (Geist, SIL OFL 1.1). Icons are Lucide (`web/LICENSE-Lucide.txt`), inlined.
 
 ## Depends on
 
@@ -28,8 +35,9 @@ The HTTP API response shapes (`graph`, `findings`, `inventory`,
 
 ## Normal paths
 
-Scan → results visible → Dependencies tab draws directed, typed edges →
-clicking a node lists its connections with evidence.
+Scan → the usage map opens, attack paths in red → selecting a component lists its
+connections with evidence. Explore demo → three numbers → Before and After → the
+changed line.
 
 ## Error paths
 
@@ -38,7 +46,7 @@ must not throw at load (guarded by `tests/test_web_ui.py`).
 
 ## Boundaries
 
-An empty graph shows "No components to graph." and hides the legends. Long
+An empty graph shows "Nothing to map." with a link to Dependencies and hides the legends. Long
 labels are truncated with `…`.
 
 ## How to verify
@@ -66,11 +74,10 @@ now guards the consent step, and that every `href` built from response data
 goes through `safeHref` (http and https only).
 
 The page has no JS unit-test harness. Behavior is only proven by the
-browser run. The attack-path visualization (impact and exposure paths) is not
-yet covered by a browser check.
+browser run.
 
-The page is `web/index.html` + `app.css` + `app.js` (+ `favicon.svg`), served
-side by side with no build step; the structural test reads all three. The UI
+The page is `web/index.html` + `app.css` + `fonts.css` + `app.js`, served
+side by side with no build step; the structural test reads all four. The UI
 is English only.
 
 Progress: a repository scan reads `/api/scan/stream` and lists each stage as
@@ -97,8 +104,14 @@ What broke before, and the check that now holds it:
   the same in the Compare cards. Each row now names its way in, and the demos
   check fails if two such rows match or if a demo's fixed revision still lists
   a path.
-- Bigger node labels moved the centre of a node group into empty space, so
-  clicking the group missed; the check clicks the node's circle.
+- The first version of the source diff returned short lines of a multi-line prompt.
+  `tests/test_redaction.py` searches `/api/diff` for planted prompts, and
+  `tests/test_source_changes.py` holds the multi-line case.
+- The store's dashboard shares `app.css` but its content policy allows no fonts, so
+  `@font-face` lives in `fonts.css`, which only the main page loads.
+- Style rules (no gradient, no shadow, local files only, one demo, every icon defined)
+  are checked in `tests/test_web_ui.py`; `verify_ui.py --fixture demos` checks the
+  rendered page for the same, for names of controls and for requests to other hosts.
 - "No edges" looked like "no dependencies". The Dependencies tab renders the
   API's full `dependencies` table and says "relations unresolved" when no
   edge-recording lockfile exists; the map says when it has nothing to connect.
