@@ -1,0 +1,1208 @@
+{
+  "frozen": true,
+  "schema_version": 1,
+  "aibom_version": "0.1.0",
+  "cases": 31,
+  "undetermined": {
+    "paths": {
+      "reported": 4,
+      "missed": 0,
+      "extra": 0
+    },
+    "changes": {
+      "reported": 4,
+      "missed": 4,
+      "extra": 0
+    },
+    "files": {
+      "reported": 3,
+      "missed": 1,
+      "extra": 0
+    }
+  },
+  "not_evaluated": {
+    "cases": 1,
+    "rows": 2
+  },
+  "tasks": {
+    "paths": {
+      "overall": {
+        "true_positives": 25,
+        "false_positives": 3,
+        "false_negatives": 4,
+        "precision": 0.8929,
+        "recall": 0.8621
+      },
+      "language": {
+        "python": {
+          "true_positives": 14,
+          "false_positives": 1,
+          "false_negatives": 3,
+          "precision": 0.9333,
+          "recall": 0.8235
+        },
+        "typescript": {
+          "true_positives": 11,
+          "false_positives": 2,
+          "false_negatives": 1,
+          "precision": 0.8462,
+          "recall": 0.9167
+        }
+      },
+      "situation": {
+        "added": {
+          "true_positives": 8,
+          "false_positives": 1,
+          "false_negatives": 4,
+          "precision": 0.8889,
+          "recall": 0.6667
+        },
+        "benign": {
+          "true_positives": 0,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": null,
+          "recall": null
+        },
+        "removed": {
+          "true_positives": 4,
+          "false_positives": 1,
+          "false_negatives": 0,
+          "precision": 0.8,
+          "recall": 1.0
+        },
+        "unanalyzable": {
+          "true_positives": 5,
+          "false_positives": 1,
+          "false_negatives": 0,
+          "precision": 0.8333,
+          "recall": 1.0
+        },
+        "unchanged": {
+          "true_positives": 6,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "unresolved": {
+          "true_positives": 2,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        }
+      },
+      "region": {
+        "external_content": {
+          "true_positives": 1,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "instruction": {
+          "true_positives": 19,
+          "false_positives": 2,
+          "false_negatives": 1,
+          "precision": 0.9048,
+          "recall": 0.95
+        },
+        "user_message": {
+          "true_positives": 5,
+          "false_positives": 1,
+          "false_negatives": 3,
+          "precision": 0.8333,
+          "recall": 0.625
+        }
+      },
+      "evidence": {
+        "potential": {
+          "true_positives": 2,
+          "false_positives": 1,
+          "false_negatives": 0,
+          "precision": 0.6667,
+          "recall": 1.0
+        },
+        "proven": {
+          "true_positives": 23,
+          "false_positives": 2,
+          "false_negatives": 4,
+          "precision": 0.92,
+          "recall": 0.8519
+        }
+      }
+    },
+    "changes": {
+      "overall": {
+        "true_positives": 12,
+        "false_positives": 4,
+        "false_negatives": 5,
+        "precision": 0.75,
+        "recall": 0.7059
+      },
+      "language": {
+        "python": {
+          "true_positives": 6,
+          "false_positives": 2,
+          "false_negatives": 4,
+          "precision": 0.75,
+          "recall": 0.6
+        },
+        "typescript": {
+          "true_positives": 6,
+          "false_positives": 2,
+          "false_negatives": 1,
+          "precision": 0.75,
+          "recall": 0.8571
+        }
+      },
+      "situation": {
+        "added": {
+          "true_positives": 8,
+          "false_positives": 1,
+          "false_negatives": 4,
+          "precision": 0.8889,
+          "recall": 0.6667
+        },
+        "benign": {
+          "true_positives": 0,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": null,
+          "recall": null
+        },
+        "removed": {
+          "true_positives": 3,
+          "false_positives": 0,
+          "false_negatives": 1,
+          "precision": 1.0,
+          "recall": 0.75
+        },
+        "unanalyzable": {
+          "true_positives": 1,
+          "false_positives": 1,
+          "false_negatives": 0,
+          "precision": 0.5,
+          "recall": 1.0
+        },
+        "unchanged": {
+          "true_positives": 0,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": null,
+          "recall": null
+        },
+        "unresolved": {
+          "true_positives": 0,
+          "false_positives": 2,
+          "false_negatives": 0,
+          "precision": 0.0,
+          "recall": null
+        }
+      },
+      "region": {
+        "external_content": {
+          "true_positives": 1,
+          "false_positives": 0,
+          "false_negatives": 0,
+          "precision": 1.0,
+          "recall": 1.0
+        },
+        "instruction": {
+          "true_positives": 6,
+          "false_positives": 3,
+          "false_negatives": 2,
+          "precision": 0.6667,
+          "recall": 0.75
+        },
+        "user_message": {
+          "true_positives": 5,
+          "false_positives": 1,
+          "false_negatives": 3,
+          "precision": 0.8333,
+          "recall": 0.625
+        }
+      },
+      "evidence": {
+        "potential": {
+          "true_positives": 2,
+          "false_positives": 1,
+          "false_negatives": 0,
+          "precision": 0.6667,
+          "recall": 1.0
+        },
+        "proven": {
+          "true_positives": 10,
+          "false_positives": 3,
+          "false_negatives": 5,
+          "precision": 0.7692,
+          "recall": 0.6667
+        }
+      }
+    }
+  },
+  "results": [
+    {
+      "id": "go-added-system-prompt",
+      "language": "go",
+      "situation": "added",
+      "rows": [],
+      "undetermined": [],
+      "not_evaluated": 2
+    },
+    {
+      "id": "py-added-agent-in-class",
+      "language": "python",
+      "situation": "added",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "fn",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "assistant",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "added",
+          "outcome": "fn",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "assistant",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "py-added-delete-tool",
+      "language": "python",
+      "situation": "added",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "chat",
+          "tool": "remove_workspace",
+          "operation": "destructive_filesystem",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "added",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "chat",
+          "tool": "remove_workspace",
+          "operation": "destructive_filesystem",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "py-added-handoff",
+      "language": "python",
+      "situation": "added",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "fn",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "ops",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "added",
+          "outcome": "fn",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "ops",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "py-added-instruction-cross-file",
+      "language": "python",
+      "situation": "added",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "support",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "added",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "support",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "py-added-langchain-system-prompt",
+      "language": "python",
+      "situation": "added",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "fn",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "operator",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "added",
+          "outcome": "fn",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "operator",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "py-added-through-package",
+      "language": "python",
+      "situation": "added",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "topic",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "potential"
+        },
+        {
+          "task": "changes",
+          "where": "added",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "topic",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "potential"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "py-added-web-content",
+      "language": "python",
+      "situation": "added",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "tp",
+          "source": "web_content",
+          "region": "external_content",
+          "agent": "nightly",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "added",
+          "outcome": "tp",
+          "source": "web_content",
+          "region": "external_content",
+          "agent": "nightly",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "py-benign-fixed-command",
+      "language": "python",
+      "situation": "benign",
+      "rows": [],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "py-benign-operator",
+      "language": "python",
+      "situation": "benign",
+      "rows": [],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "py-proven-to-unresolved",
+      "language": "python",
+      "situation": "unresolved",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "baseline",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "policy",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "removed",
+          "outcome": "fp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "policy",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "reported",
+          "item": "instruction > policy > run_command > command_execution"
+        },
+        {
+          "task": "changes",
+          "where": "",
+          "outcome": "missed",
+          "item": "instruction > policy > run_command > command_execution"
+        }
+      ],
+      "not_evaluated": 0
+    },
+    {
+      "id": "py-removed-allow-list",
+      "language": "python",
+      "situation": "removed",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "baseline",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "styled",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "fp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "styled",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "removed",
+          "outcome": "fn",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "styled",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "py-removed-tool-unbound",
+      "language": "python",
+      "situation": "removed",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "baseline",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "desk",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "removed",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "desk",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "py-unanalyzable-baseline",
+      "language": "python",
+      "situation": "unanalyzable",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "ops",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "added",
+          "outcome": "fp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "ops",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [
+        {
+          "task": "files",
+          "where": "baseline",
+          "outcome": "reported",
+          "item": "ops.py"
+        },
+        {
+          "task": "changes",
+          "where": "",
+          "outcome": "missed",
+          "item": "instruction > ops > run_command > command_execution"
+        }
+      ],
+      "not_evaluated": 0
+    },
+    {
+      "id": "py-unanalyzable-candidate",
+      "language": "python",
+      "situation": "unanalyzable",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "baseline",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "ops",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "desk",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "added",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "desk",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [
+        {
+          "task": "files",
+          "where": "candidate",
+          "outcome": "reported",
+          "item": "ops.py"
+        },
+        {
+          "task": "changes",
+          "where": "",
+          "outcome": "reported",
+          "item": "instruction > ops > run_command > command_execution"
+        }
+      ],
+      "not_evaluated": 0
+    },
+    {
+      "id": "py-unchanged-helper-extracted",
+      "language": "python",
+      "situation": "unchanged",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "baseline",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "topic",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "topic",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "py-unchanged-moved-file",
+      "language": "python",
+      "situation": "unchanged",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "baseline",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "support",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "support",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "py-unresolved-stored-instructions",
+      "language": "python",
+      "situation": "unresolved",
+      "rows": [],
+      "undetermined": [
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "reported",
+          "item": "instruction > policy > run_command > command_execution"
+        },
+        {
+          "task": "changes",
+          "where": "",
+          "outcome": "reported",
+          "item": "instruction > policy > run_command > command_execution"
+        }
+      ],
+      "not_evaluated": 0
+    },
+    {
+      "id": "ts-added-chat-history",
+      "language": "typescript",
+      "situation": "added",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "fp",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "chat",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "potential"
+        },
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "fn",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "chat",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "added",
+          "outcome": "fp",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "chat",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "potential"
+        },
+        {
+          "task": "changes",
+          "where": "added",
+          "outcome": "fn",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "chat",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "ts-added-delete-tool",
+      "language": "typescript",
+      "situation": "added",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "chat",
+          "tool": "removeWorkspace",
+          "operation": "destructive_filesystem",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "added",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "chat",
+          "tool": "removeWorkspace",
+          "operation": "destructive_filesystem",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "ts-added-openai-agents-express",
+      "language": "typescript",
+      "situation": "added",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "assist",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "added",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "assist",
+          "tool": "run_command",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "ts-added-system-cross-file",
+      "language": "typescript",
+      "situation": "added",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "support",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "added",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "support",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "ts-added-through-package",
+      "language": "typescript",
+      "situation": "added",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "ops",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "potential"
+        },
+        {
+          "task": "changes",
+          "where": "added",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "ops",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "potential"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "ts-benign-fixed-command",
+      "language": "typescript",
+      "situation": "benign",
+      "rows": [],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "ts-proven-to-unresolved",
+      "language": "typescript",
+      "situation": "unresolved",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "baseline",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "ops",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "removed",
+          "outcome": "fp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "ops",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "reported",
+          "item": "instruction > ops > runCommand > command_execution"
+        },
+        {
+          "task": "changes",
+          "where": "",
+          "outcome": "missed",
+          "item": "instruction > ops > runCommand > command_execution"
+        }
+      ],
+      "not_evaluated": 0
+    },
+    {
+      "id": "ts-removed-fixed-choice",
+      "language": "typescript",
+      "situation": "removed",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "baseline",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "ops",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "removed",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "ops",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "ts-removed-tool-unbound",
+      "language": "typescript",
+      "situation": "removed",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "baseline",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "ops",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "changes",
+          "where": "removed",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "user_message",
+          "agent": "ops",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "ts-unanalyzable-size",
+      "language": "typescript",
+      "situation": "unanalyzable",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "baseline",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "ops",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [
+        {
+          "task": "files",
+          "where": "candidate",
+          "outcome": "reported",
+          "item": "app/api/ops/route.ts"
+        },
+        {
+          "task": "changes",
+          "where": "",
+          "outcome": "reported",
+          "item": "instruction > ops > runCommand > command_execution"
+        }
+      ],
+      "not_evaluated": 0
+    },
+    {
+      "id": "ts-unanalyzable-syntax",
+      "language": "typescript",
+      "situation": "unanalyzable",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "baseline",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "ops",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "fp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "ops",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [
+        {
+          "task": "files",
+          "where": "candidate",
+          "outcome": "missed",
+          "item": "app/api/ops/route.ts"
+        },
+        {
+          "task": "changes",
+          "where": "",
+          "outcome": "missed",
+          "item": "instruction > ops > runCommand > command_execution"
+        }
+      ],
+      "not_evaluated": 0
+    },
+    {
+      "id": "ts-unchanged-moved-file",
+      "language": "typescript",
+      "situation": "unchanged",
+      "rows": [
+        {
+          "task": "paths",
+          "where": "baseline",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "support",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "proven"
+        },
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "tp",
+          "source": "remote_request",
+          "region": "instruction",
+          "agent": "support",
+          "tool": "runCommand",
+          "operation": "command_execution",
+          "evidence": "proven"
+        }
+      ],
+      "undetermined": [],
+      "not_evaluated": 0
+    },
+    {
+      "id": "ts-unresolved-stored-instructions",
+      "language": "typescript",
+      "situation": "unresolved",
+      "rows": [],
+      "undetermined": [
+        {
+          "task": "paths",
+          "where": "candidate",
+          "outcome": "reported",
+          "item": "instruction > ops > runCommand > command_execution"
+        },
+        {
+          "task": "changes",
+          "where": "",
+          "outcome": "reported",
+          "item": "instruction > ops > runCommand > command_execution"
+        }
+      ],
+      "not_evaluated": 0
+    }
+  ],
+  "dataset": "41dd6d9b4855897ee752508bdfcc43cf4fe3d53815a2ee9501d6cd8aaea489a1"
+}

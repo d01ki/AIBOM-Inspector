@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Iterable
 
 from aibom.detectors.base import ScanContext
@@ -13,12 +14,13 @@ from aibom.detectors.python.common import (
     require_python,
     resolve_argument,
     root_name,
-    safe_endpoint,
     service_entity,
 )
+from aibom.detectors.python.parser import PythonModule
 from aibom.detectors.python.prompt_flow import imported_client_provider
 from aibom.detectors.python.value_resolver import ValueResolver
 from aibom.detectors.result import Detection
+from aibom.redaction import safe_endpoint
 
 _ROOTS = {"openai", "langchain_openai"}
 _CONSTRUCTORS = {
@@ -29,6 +31,8 @@ _CONSTRUCTORS = {
     "langchain_openai.ChatOpenAI",
     "langchain_openai.AzureChatOpenAI",
 }
+_AZURE_CLIENTS = {"openai.AzureOpenAI", "openai.AsyncAzureOpenAI"}
+_DEPLOYMENT_ARGS = ("azure_deployment", "deployment_name")
 _API_SUFFIXES = (
     ".responses.create",
     ".responses.parse",
@@ -69,12 +73,16 @@ class OpenAIPythonDetector:
                 )
 
         clients: set[str] = set()
+        # Azure client -> the deployment it is bound to, if it names one.
+        azure: dict[str, str | None] = {}
         for call in module.calls:
             qualified = module.qualified_name(call.func) or ""
             if qualified in _CONSTRUCTORS:
                 bound = assigned_name(module, call)
                 if bound:
                     clients.add(bound)
+                    if qualified in _AZURE_CLIENTS:
+                        azure[bound] = _deployment(call, resolver)
                 state = "invoked" if qualified.startswith("langchain_openai.") else "instantiated"
                 yield Detection(
                     service_entity(
@@ -104,7 +112,15 @@ class OpenAIPythonDetector:
                                 confidence=0.98,
                             )
                         )
+                deployment = (
+                    _deployment(call, resolver)
+                    if qualified == "langchain_openai.AzureChatOpenAI"
+                    else None
+                )
                 model_arg = argument_node(call, ("model", "model_name"))
+                if model_arg is None and deployment is not None:
+                    # Nothing says which model it serves; the deployment is all there is.
+                    model_arg = argument_node(call, _DEPLOYMENT_ARGS)
                 if model_arg is not None:
                     for resolved in resolve_argument(module, call, model_arg, resolver):
                         yield Detection(
@@ -115,6 +131,7 @@ class OpenAIPythonDetector:
                                 detector_id=self.detector_id,
                                 provider="openai",
                                 pattern="openai-model-argument",
+                                deployment_id=deployment,
                             )
                         )
 
@@ -147,6 +164,7 @@ class OpenAIPythonDetector:
             model_arg = argument_node(call, ("model", "model_name"))
             if model_arg is None:
                 continue
+            on_azure, client_deployment = _azure_client(module, call, azure, resolver)
             for resolved in resolve_argument(module, call, model_arg, resolver):
                 yield Detection(
                     model_entity(
@@ -156,6 +174,10 @@ class OpenAIPythonDetector:
                         detector_id=self.detector_id,
                         provider="openai",
                         pattern="openai-model-argument",
+                        # Azure reads `model=` as the name of a deployment.
+                        deployment_id=(
+                            client_deployment or _text(resolved.value.value) if on_azure else None
+                        ),
                     )
                 )
 
@@ -195,6 +217,33 @@ class OpenAIPythonDetector:
                         pattern="openai-agents-model-argument",
                     )
                 )
+
+
+def _text(value: object) -> str | None:
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def _deployment(call: ast.Call, resolver: ValueResolver) -> str | None:
+    argument = argument_node(call, _DEPLOYMENT_ARGS)
+    return _text(resolver.resolve(argument).value) if argument is not None else None
+
+
+def _azure_client(
+    module: PythonModule, call: ast.Call, azure: dict[str, str | None], resolver: ValueResolver
+) -> tuple[bool, str | None]:
+    """Whether the call goes to an Azure client, and the client's deployment."""
+    root = root_name(call.func)
+    if root in azure:
+        return True, azure[root]
+    receiver: ast.AST = call.func
+    while isinstance(receiver, ast.Attribute):
+        receiver = receiver.value
+    if (
+        isinstance(receiver, ast.Call)
+        and module.qualified_name(receiver.func) in _AZURE_CLIENTS
+    ):
+        return True, _deployment(receiver, resolver)
+    return False, None
 
 
 def _uses_openai_agents_sdk(context: ScanContext) -> bool:

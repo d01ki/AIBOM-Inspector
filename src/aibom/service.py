@@ -13,15 +13,20 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aibom import __version__
+from aibom.cache import ScanCache
 from aibom.collectors.dependencies import DependencyCollector
 from aibom.collectors.lockfiles import LockfileCollector
 from aibom.collectors.repo import RepoCollector
 from aibom.config import ignored
+from aibom.coverage import analysis_coverage
+from aibom.identity import assign_ids, new_run_id, series_id
 from aibom.inventory import Inventory, ScanMetadata
 from aibom.linking import link_components
+from aibom.model_facts import finalize_models
 from aibom.models.findings import Finding, SecurityScore
 from aibom.policy import production_view
 from aibom.provenance import read_commit, source_url_template
+from aibom.redaction import target_label
 from aibom.resolvers.huggingface import HFClient, HuggingFaceResolver
 from aibom.risk.engine import evaluate as evaluate_risk
 from aibom.risk.engine import order_findings
@@ -51,6 +56,7 @@ def run_scan(
     lockfiles: bool = True,
     ref: str | None = None,
     progress: Callable[[str], None] | None = None,
+    cache: ScanCache | None = None,
 ) -> ScanResult:
     """Statically scan ``target`` and evaluate risk.
 
@@ -69,6 +75,8 @@ def run_scan(
     ``lockfiles``, ``link``, ``resolve``, ``risk``, ``vulns``); skipped stages
     are not reported. An exception it raises stops the scan, which is how a
     caller cancels between stages.
+    ``cache`` reuses what earlier scans found in unchanged files. The result is
+    the same as without it, but for ``stats.cache``.
     """
     report = progress or (lambda _stage: None)
     if vulns is None:
@@ -78,7 +86,9 @@ def run_scan(
     inventory = Inventory(
         metadata=ScanMetadata(
             tool_version=__version__,
-            target=display_target or str(Path(target).resolve()),
+            target=target_label(display_target or target),
+            series_id=series_id(display_target or str(Path(target).resolve())),
+            run_id=new_run_id(),
             ref=ref,
             commit=commit,
             source_url_template=(
@@ -87,7 +97,8 @@ def run_scan(
         )
     )
     report("collect")
-    RepoCollector(target, disabled_detectors=disabled_detectors).collect(inventory)
+    RepoCollector(target, disabled_detectors=disabled_detectors, cache=cache).collect(inventory)
+    inventory.stats.coverage = analysis_coverage(inventory)
     DependencyCollector(target).collect(inventory)
     if lockfiles:
         report("lockfiles")
@@ -106,6 +117,8 @@ def run_scan(
         HuggingFaceResolver(client).resolve(inventory)
 
     apply_confidence_filter(inventory, min_confidence)
+    finalize_models(inventory)
+    assign_ids(inventory)
 
     report("risk")
     risk_inventory = production_view(inventory)

@@ -228,6 +228,9 @@ aibom scan . --fail-on high --fail-on-incomplete
 # compare two revisions; fail when a new high-risk behavior appears
 aibom diff ./baseline ./candidate --output drift.json --fail-on high
 
+# also fail when a source file of either revision could not be analyzed
+aibom diff ./baseline ./candidate -o drift.json --fail-on high --fail-on-incomplete
+
 # checked-in demo: identical model/SDK, but the candidate taints a system prompt
 aibom diff examples/trust-boundary-drift/baseline \
   examples/trust-boundary-drift/candidate --fail-on high
@@ -240,6 +243,202 @@ aibom scan ./app --identity-manifest aibom-identity.yaml -o inv.json  # adds "ag
 
 aibom scan --help   # everything else: confidence filter, detector/rule control, HF cache
 ```
+
+### Ids for comparing and storing results
+
+Every id answers one question. They are in `-o inv.json`;
+`asset_id`, `version_id`, `snapshot_id` and `run_id` are also in CycloneDX, as
+`aibom:*` properties.
+
+| Id | Same value means | Changes when |
+|---|---|---|
+| `asset_id` (component) | the same logical component | its name or provider changes; for a tool, prompt or agent also its file |
+| `version_id` (component) | the same declared content of that asset | its version, revision, prompt text, endpoint or tool capabilities change |
+| `metadata.snapshot_id` | the same result: components, edges, signals and evidence | anything in it changes, a line number included |
+| `occurrence_id` (evidence) | the same place in the code, by the same rule | the line moves |
+| `relationship_id` (edge) | the same edge between the same two assets | one of them changes |
+| `metadata.run_id` | the same execution | every scan (random) |
+
+- None of them contains the scan target or a time, so a store must key assets by
+  project, and a new scan date never makes a new asset.
+- `version_id` is about what the source *declares*. `gpt-4o` without a revision
+  has one, and that does not mean the provider serves the same model. It is null
+  for a prompt whose text could not be resolved, which includes every prompt
+  found only by pattern (`SYSTEM_PROMPT = ...` that no recognized call uses).
+- `id` is unchanged and remains the CycloneDX `bom-ref`; use it inside one
+  document only. It contains a line number for prompts and agents.
+- One model or dataset name at two providers is two components.
+- `aibom.identity.load_inventory` reads a saved inventory, also one from before
+  these ids existed, and derives them.
+
+CycloneDX identifies a document by `serialNumber` and `version` together. By
+default the serial is derived from the content: a rescan of unchanged code gives
+the same pair, any difference gives another. The property `aibom:bom_series`
+holds the serial per scan target that earlier versions wrote.
+
+### What is known about a model
+
+Each model in `-o inv.json` keeps what the code asks for apart from what was
+found out, and says why a field is empty.
+
+| Field | Meaning |
+|---|---|
+| `provider`, `name` | who supplies the model, and its id there |
+| `references[]` | each call: `file`, `line`, `requested_version`, `kind`, `deployment_id` |
+| `version_kind` | the weakest `kind` over all calls, see below |
+| `resolved_revision` | the commit the hub returned for the requested version (`--resolve`) |
+| `digest` | SHA-256 of a weight file in the repository, or the one in its Git LFS pointer |
+| `base_models`, `datasets`, `license` | from the model card (`--resolve`); the base model also from a local `adapter_config.json` |
+| `facts.<field>` | `status` (`declared`, `reported`, `confirmed`, `unavailable`), and a `source` or a `reason` |
+
+| `kind` | Example | Fixed? |
+|---|---|---|
+| `commit` | `revision="<40 hex digits>"` | yes |
+| `provider_snapshot` | `gpt-4o-2024-08-06` | by the provider's promise only |
+| `mutable` | `revision="main"`, a tag, a short hash, `-latest`, an Azure deployment | no |
+| `unspecified` | `gpt-4o`, no `revision=` | no |
+| `unresolved` | `revision=pick()` | not known |
+
+`revision_pinned` is true only if **every** call asks for a full commit. Until
+now any `revision=` counted, `"main"` included, and one pinned call hid the
+others, so TDR-002 can report models it did not before.
+
+```bash
+aibom scan . -o inv.json -c bom.json
+aibom conformance bom.json --fail-on-broken-references
+```
+
+Exit code 1 if a reference in the BOM names a component that is not in it, or
+two components share a `bom-ref`; 0 otherwise. Without the flag they are only
+listed. The official schema does not check this.
+
+In CycloneDX, `version` and the purl version are set only for a commit that all
+calls share. The base model is in `pedigree.ancestors`, datasets in
+`modelCard.modelParameters.datasets`, the digest in `hashes`, and the rest in
+`aibom:*` properties (`aibom:requested_version`, `aibom:version_kind`,
+`aibom:resolved_revision`, `aibom:deployment_id`, `aibom:fact_source`,
+`aibom:unavailable`).
+
+### Analysis coverage
+
+`aibom scan` shows, per language, how many source files each analysis covered.
+In a repository that mixes Python with Go, this is where you see that no path
+was looked for in the Go part:
+
+```text
+Language   Component detection   Path analysis
+Go         100% of 2             N/A (2 unsupported)
+Python     100% of 5 (1 partial) 66% of 3 (1 failed, 2 excluded)
+```
+
+The same is in `stats.coverage` of `-o inv.json` and in the web UI under
+*Analysis coverage by language*.
+
+| Count | Meaning |
+|---|---|
+| `analyzed` | processed in full by the method for that language |
+| `partial` | processed with limited support: the JS/TS subset parser, or the pattern fallback for a file that does not parse |
+| `unsupported` | the analysis does not cover the language |
+| `failed` | not parsed, or not read |
+| `excluded` | out of scope for path analysis (test, example, docs, generated), or a required detector is disabled |
+
+`ratio` is `(analyzed + partial) / (analyzed + partial + failed)`, and `null`
+(shown as N/A) when nothing was in scope. It says how many files were
+processed, not how much of what is in them was found.
+
+### Incomplete analysis in `aibom diff`
+
+A file that stops parsing loses every path in it, and fewer paths look like a
+fix. `aibom diff` therefore reports how complete each side is, separately from
+what changed. The summary always shows both counts, and names the files:
+
+```text
+Source files not analyzed: baseline 0, candidate 1
+Not analyzed in the candidate: app/main.py (syntax_error)
+```
+
+`--output` holds the same under `analysis_quality`:
+
+```json
+{
+  "analysis_quality": {
+    "baseline": {"status": "complete", "incomplete_files": 0, "issues": []},
+    "candidate": {
+      "status": "incomplete",
+      "incomplete_files": 1,
+      "issues": [{"path": "app/main.py", "reason": "syntax_error"}]
+    },
+    "notes": ["The candidate was not fully analyzed: …"]
+  }
+}
+```
+
+| `reason` | Meaning |
+|---|---|
+| `syntax_error` | the file does not parse |
+| `too_complex` | the parser hit its recursion limit |
+| `file_too_large` | over the 2 MB limit, so not read |
+| `unreadable` | the file could not be opened (permissions, dangling link) |
+| `unspecified` | no reason was recorded (an inventory from an earlier version) |
+
+Both sides count. An incomplete candidate can hide a new path, or make an old
+one look fixed; an incomplete baseline can make an old path look new. A removed
+path, finding or component whose evidence is in a file the candidate scan could
+not analyze carries `details.unconfirmed_files`: it is gone from the report, not
+confirmed as resolved.
+
+| Exit code of `aibom diff` | When |
+|---|---|
+| 0 | no requested gate was violated |
+| 1 | `--fail-on` was met, or `--fail-on-incomplete` was given and either side is incomplete |
+| 2 | the comparison or a report could not be made (missing path, invalid option, unwritable file) |
+
+Requested reports are written before a gate fails the command. Without
+`--fail-on-incomplete` an incomplete side fails nothing by itself, but a file
+that the baseline could analyze and the candidate cannot is still a High change
+for `--fail-on`. `diff` reads no `aibom.toml`, so `fail_on_incomplete` there
+applies to `scan` only; pass the flag. A value that could not be resolved in a
+file that was analyzed is `unknown`, not incomplete, and never fails this gate.
+Test, example and docs files, `*.min.js`, `*.d.ts` and ignored directories are
+not counted.
+
+### Scanning again after a change
+
+With `--cache-dir`, a scan keeps what it found and analyzes only what changed the
+next time. The report is the same as without it, except for `stats.cache`, which
+says how many files were reused.
+
+```bash
+aibom scan . --cache-dir ~/.cache/aibom
+aibom diff ./before ./after --cache-dir ~/.cache/aibom
+```
+
+```text
+Cache: 836 file(s) reused, 4 analyzed
+```
+
+A file is analyzed again when any of these changed:
+
+- the file itself, or its path;
+- a file it imports or that imports it, over any number of steps, or what one of
+  those imports resolves to (`tsconfig.json` included);
+- the set of disabled detectors;
+- any code of this tool, the Python version, or pydantic.
+
+Manifests, lockfiles, risk rules, `--min-confidence` and `--ignore-rule` are never
+taken from the cache. Agent identity analysis (`--identity-manifest`,
+`--agent-privileges`) does not use it.
+
+Without the option nothing is stored. The directory must be outside of what is
+scanned (exit code 2 otherwise), because whoever can write to it can hide a
+finding: in CI, do not restore a cache that an untrusted pull request could have
+saved. It holds component and import names, relative paths, hashes and the redacted
+evidence of a report, but no source or prompt text. Entries unused for 30 days
+are deleted; the file `aibom-scan-cache.sqlite` can be deleted at any time.
+
+On the 840 files of `python -m benchmark.performance.measure` a repeated scan took
+0.75 s instead of 2.71 s, and the first scan with a cache 2.86 s
+([conditions](../benchmark/reports/performance-latest.md)).
 
 ### Configuration (organization policy as code)
 
@@ -468,3 +667,26 @@ workflow `release.yml`, environment `pypi`. Then push a tag:
 ```bash
 git tag v0.1.0 && git push origin v0.1.0   # builds, twine-checks, and publishes
 ```
+
+## What a report does not contain
+
+Reports are made to be shared, so every output (terminal, JSON, CycloneDX,
+SARIF, HTML, Web API) leaves out the following. There is no option to turn this
+off; the source is at the `file:line` of the evidence.
+
+| Left out | Shown instead |
+|---|---|
+| provider keys, tokens, and values assigned to a credential name | `<redacted>` |
+| logins in URLs of any scheme, including `git+https://` in manifests and lockfiles | the URL without them |
+| prompts and other sentences in quoted source | `<text omitted>`; the prompt is identified by its SHA-256 |
+| the path of a scanned directory | its name, such as `my-app` |
+
+```console
+$ aibom scan ./my-app -o inventory.json
+# "target": "my-app"
+# "snippet": "Agent(name=\"ops\", instructions=\"<text omitted>\", tools=[run])"
+```
+
+`metadata.series_id` is the same for every scan of one directory or URL, and
+tells apart two directories with the same name. A rejected API request (422)
+names the wrong field without repeating its value.

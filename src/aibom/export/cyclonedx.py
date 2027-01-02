@@ -28,6 +28,7 @@ the result.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import uuid
@@ -36,7 +37,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 from aibom.detectors.flow import is_potential
+from aibom.identity import series_id
 from aibom.inventory import Inventory, dependencies_resolved
+from aibom.model_facts import fixed_version
 from aibom.models.analysis import Reachability
 from aibom.models.entities import (
     Agent,
@@ -104,11 +107,12 @@ def to_cyclonedx(inventory: Inventory, *, context: SbomContext | None = None) ->
             services.append(_service(entity, ctx))
         else:
             components.append(_component(entity, ctx))
+    _reference_known_datasets(components, inventory)
 
     doc: dict[str, Any] = {
         "bomFormat": "CycloneDX",
         "specVersion": _SPEC_VERSION,
-        "serialNumber": _serial_number(inventory),
+        "serialNumber": _series(inventory),
         "version": max(ctx.document_version, 1),
         "metadata": _metadata(inventory, ctx),
         "components": components,
@@ -118,6 +122,8 @@ def to_cyclonedx(inventory: Inventory, *, context: SbomContext | None = None) ->
     }
     if services:
         doc["services"] = services
+    if doc["version"] == 1:
+        doc["serialNumber"] = _serial_number(doc)
     return doc
 
 
@@ -130,13 +136,47 @@ def to_cyclonedx_json(
     )
 
 
+def _reference_known_datasets(components: list[dict[str, Any]], inventory: Inventory) -> None:
+    """A training dataset that is itself a component is referenced, not repeated."""
+    refs = {
+        entity.name.lower(): entity.id
+        for entity in inventory.entities
+        if isinstance(entity, Dataset) and entity.source == "huggingface"
+    }
+    for component in components:
+        parameters = component.get("modelCard", {}).get("modelParameters", {})
+        if "datasets" in parameters:
+            parameters["datasets"] = [
+                {"ref": refs[item["name"].lower()]} if item["name"].lower() in refs else item
+                for item in parameters["datasets"]
+            ]
+
+
 # ── metadata ─────────────────────────────────────────────────────────────────
 
 
-def _serial_number(inventory: Inventory) -> str:
-    # Deterministic urn:uuid derived from the target, so re-scans are stable.
-    ns = uuid.NAMESPACE_URL
-    return f"urn:uuid:{uuid.uuid5(ns, inventory.metadata.target)}"
+#: Says when and by which run the document was made, not what is in it.
+_GENERATION_PROPS = {"aibom:scan_created_at", "aibom:run_id"}
+
+
+def _series(inventory: Inventory) -> str:
+    """One serial for every BOM of a target, for a caller that counts versions."""
+    meta = inventory.metadata
+    return f"urn:uuid:{meta.series_id or series_id(meta.target)}"
+
+
+def _serial_number(doc: dict[str, Any]) -> str:
+    """A serial for this content.
+
+    ``serialNumber`` and ``version`` together identify one BOM.  The generator
+    does not know earlier documents, so it cannot count versions; with the
+    target's serial and version 1, two different BOMs had the same identity.
+    """
+    meta = {key: value for key, value in doc["metadata"].items() if key != "timestamp"}
+    meta["properties"] = [p for p in meta["properties"] if p["name"] not in _GENERATION_PROPS]
+    content = json.dumps({**doc, "metadata": meta}, sort_keys=True, ensure_ascii=False)
+    digest = hashlib.sha256(content.encode("utf-8", "surrogatepass")).hexdigest()
+    return f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, digest)}"
 
 
 def _metadata(inventory: Inventory, ctx: SbomContext) -> dict[str, Any]:
@@ -145,6 +185,9 @@ def _metadata(inventory: Inventory, ctx: SbomContext) -> dict[str, Any]:
     properties = [
         _prop("aibom:target", meta.target),
         _prop("aibom:scan_created_at", meta.created_at),
+        _prop("aibom:bom_series", _series(inventory)),
+        *([_prop("aibom:snapshot_id", meta.snapshot_id)] if meta.snapshot_id else []),
+        *([_prop("aibom:run_id", meta.run_id)] if meta.run_id else []),
         *([_prop("aibom:ref", meta.ref)] if meta.ref else []),
         *([_prop("aibom:commit", meta.commit)] if meta.commit else []),
         _prop("cisa:coverage", coverage),
@@ -336,9 +379,11 @@ def _base_component(ctype: str, entity: Entity) -> dict[str, Any]:
 
 def _model_component(model: Model) -> dict[str, Any]:
     comp = _base_component("machine-learning-model", model)
-    if model.revision:
-        comp["version"] = model.revision
-    purl = _hf_purl(model.name, model.provider, model.revision)
+    # Only a commit is a version: `main` names other content tomorrow.
+    version = fixed_version(model)
+    if version:
+        comp["version"] = version
+    purl = _hf_purl(model.name, model.provider, version)
     if purl:
         comp["purl"] = purl
         comp["externalReferences"] = [
@@ -349,6 +394,11 @@ def _model_component(model: Model) -> dict[str, Any]:
     licenses = _licenses(model.license)
     if licenses:
         comp["licenses"] = licenses
+    hashes = _hashes("SHA-256", model.digest)
+    if hashes:
+        comp["hashes"] = hashes
+    if model.base_models:
+        comp["pedigree"] = {"ancestors": [_ancestor(name) for name in model.base_models]}
     card = _model_card(model)
     if card:
         comp["modelCard"] = card
@@ -357,6 +407,17 @@ def _model_component(model: Model) -> dict[str, Any]:
     _append_prop(props, "aibom:provider", model.provider)
     _append_prop(props, "aibom:revision", model.revision)
     props.append(_prop("aibom:revision_pinned", _b(model.revision_pinned)))
+    _append_prop(props, "aibom:version_kind", model.version_kind and model.version_kind.value)
+    for requested in dict.fromkeys(r.requested_version for r in model.references):
+        _append_prop(props, "aibom:requested_version", requested)
+    _append_prop(props, "aibom:resolved_revision", model.resolved_revision)
+    for deployment in model.deployment_ids:
+        props.append(_prop("aibom:deployment_id", deployment))
+    for field, fact in model.facts.items():
+        if fact.reason is not None:
+            props.append(_prop("aibom:unavailable", f"{field}: {fact.reason.value}"))
+        else:
+            props.append(_prop("aibom:fact_source", f"{field}: {fact.status.value}, {fact.source}"))
     _append_prop(props, "aibom:formats", ",".join(model.formats) or None)
     _append_prop(props, "aibom:downloads", _n(model.downloads))
     _append_prop(props, "aibom:gated", _b(model.gated) if model.gated is not None else None)
@@ -369,6 +430,15 @@ def _model_component(model: Model) -> dict[str, Any]:
     props.append(_prop("aibom:resolved", _b(model.resolved)))
     _dedupe_or_drop_props(comp)
     return comp
+
+
+def _ancestor(name: str) -> dict[str, Any]:
+    """A base model; its version is not recorded where it is named."""
+    ancestor = {"type": "machine-learning-model", "name": name}
+    purl = _hf_purl(name, "huggingface", None)
+    if purl:
+        ancestor["purl"] = purl
+    return ancestor
 
 
 def _dataset_component(dataset: Dataset) -> dict[str, Any]:
@@ -515,6 +585,10 @@ def _model_card(model: Model) -> dict[str, Any] | None:
     if model.gated:
         considerations["useCases"] = ["gated: access requires acceptance of terms"]
     card: dict[str, Any] = {}
+    if model.datasets:
+        card["modelParameters"] = {
+            "datasets": [{"type": "dataset", "name": name} for name in model.datasets]
+        }
     if considerations:
         card["considerations"] = considerations
     # A modelCard with only properties is still useful context for consumers.
@@ -581,7 +655,7 @@ def _dependencies(inventory: Inventory) -> list[dict[str, Any]]:
 # the baseline asks that they be stated, not hidden behind an empty field.
 _UNKNOWN_REASONS: dict[str, dict[str, str]] = {
     "component-version": {
-        "model": "the model reference in source is not pinned to a revision",
+        "model": "the calls in source do not all ask for one commit, so the model can change",
         "dataset": "the dataset reference in source is not pinned to a revision",
         "package": "the manifest declares a range and no lockfile pins it",
         "*": "first-party component found in source; it has no released version",
@@ -599,7 +673,7 @@ _UNKNOWN_REASONS: dict[str, dict[str, str]] = {
         "*": "first-party component found in source; no ecosystem coordinates exist",
     },
     "component-hash": {
-        "model": "static analysis never downloads weights, so no artifact digest exists",
+        "model": "no weight file small enough to hash is in the repository; none is downloaded",
         "dataset": "static analysis never downloads data files, so no artifact digest exists",
         "package": "no lockfile digest was found for this package",
         "*": "component is source-derived and has no distributable artifact",
@@ -701,6 +775,8 @@ def _evidence_props(evidence: list[Evidence]) -> list[dict[str, str]]:
 
 def _analysis_props(entity: Entity) -> list[dict[str, str]]:
     props: list[dict[str, str]] = []
+    _append_prop(props, "aibom:asset_id", entity.asset_id)
+    _append_prop(props, "aibom:version_id", entity.version_id)
     if entity.detector_ids:
         props.append(_prop("aibom:detectors", ",".join(sorted(entity.detector_ids))))
     usage = entity.usage

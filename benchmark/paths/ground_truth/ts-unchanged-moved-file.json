@@ -1,0 +1,47 @@
+{
+  "id": "ts-unchanged-moved-file",
+  "language": "typescript",
+  "situation": "unchanged",
+  "notes": [],
+  "agents": {
+    "support": {
+      "baseline": {
+        "file": "lib/agent.ts",
+        "text": "await generateText({"
+      },
+      "candidate": {
+        "file": "lib/desk.ts",
+        "text": "await generateText({"
+      }
+    }
+  },
+  "baseline": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "instruction",
+        "agent": "support",
+        "tool": "runCommand",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "instruction",
+        "agent": "support",
+        "tool": "runCommand",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

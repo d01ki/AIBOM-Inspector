@@ -1,0 +1,38 @@
+{
+  "id": "py-removed-tool-unbound",
+  "language": "python",
+  "situation": "removed",
+  "notes": [],
+  "agents": {
+    "desk": {
+      "baseline": {
+        "file": "app.py",
+        "text": "Agent("
+      },
+      "candidate": {
+        "file": "app.py",
+        "text": "Agent("
+      }
+    }
+  },
+  "baseline": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "user_message",
+        "agent": "desk",
+        "tool": "run_command",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

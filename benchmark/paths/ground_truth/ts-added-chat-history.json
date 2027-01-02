@@ -1,0 +1,40 @@
+{
+  "id": "ts-added-chat-history",
+  "language": "typescript",
+  "situation": "added",
+  "notes": [
+    "The usual useChat() route: the browser sends the whole message list."
+  ],
+  "agents": {
+    "chat": {
+      "baseline": {
+        "file": "app/api/ops/route.ts",
+        "text": "= streamText({"
+      },
+      "candidate": {
+        "file": "app/api/ops/route.ts",
+        "text": "= streamText({"
+      }
+    }
+  },
+  "baseline": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "user_message",
+        "agent": "chat",
+        "tool": "runCommand",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

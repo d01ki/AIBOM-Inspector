@@ -9,13 +9,20 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime, timezone
-from typing import TypeVar
+from typing import Any, TypeVar
 
-from pydantic import BaseModel, Field, PrivateAttr, SerializeAsAny
+from pydantic import BaseModel, Field, PrivateAttr, SerializeAsAny, field_validator
 
-from aibom.models.analysis import Reachability, ResolutionStep
+from aibom.models.analysis import (
+    AnalysisCoverage,
+    IncompleteReason,
+    Reachability,
+    ResolutionStep,
+)
 from aibom.models.entities import (
+    ENTITY_CLASSES,
     Agent,
+    Dataset,
     DependencyScope,
     Entity,
     EntityType,
@@ -35,8 +42,21 @@ class ScanMetadata(BaseModel):
 
     tool: str = "aibom"
     tool_version: str
-    target: str
+    target: str = Field(description="Repository URL, or the name of the scanned directory.")
+    series_id: str | None = Field(
+        default=None,
+        description="Same for every scan of one target. Tells apart two directories of the "
+        "same name without naming their path.",
+    )
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    run_id: str | None = Field(
+        default=None, description="This execution; random, unlike every other id."
+    )
+    snapshot_id: str | None = Field(
+        default=None,
+        description="Digest of the components, edges, signals and their evidence. Independent "
+        "of the time, the target path and the run.",
+    )
     ref: str | None = Field(default=None, description="Requested branch, tag, or commit.")
     commit: str | None = Field(
         default=None, description="Commit the scanned checkout was at, read from .git."
@@ -68,6 +88,13 @@ class VulnLookup(BaseModel):
     errors: list[str] = Field(default_factory=list)
 
 
+class CacheUse(BaseModel):
+    """How much of this scan was known from an earlier one."""
+
+    files_reused: int = Field(default=0, description="Files read, but not analyzed again.")
+    files_analyzed: int = 0
+
+
 class ScanStats(BaseModel):
     """What the scan actually did — proof of work for the UI and reports.
 
@@ -97,10 +124,26 @@ class ScanStats(BaseModel):
         default_factory=list,
         description="Files not read at all (over the size limit, or unreadable).",
     )
+    incomplete_reasons: dict[str, IncompleteReason] = Field(
+        default_factory=dict,
+        description="Reason code for each entry of unparsed_files and skipped_files.",
+    )
     files_read: list[str] = Field(
         default_factory=list,
         exclude=True,
         description="Every file read; kept in memory to tell a moved file from an edited one.",
+    )
+    source_files: list[str] = Field(
+        default_factory=list,
+        exclude=True,
+        description="Every file of the walk, read or not; kept in memory to compute coverage.",
+    )
+    coverage: AnalysisCoverage | None = Field(
+        default=None,
+        description="Source files by language and feature; null before it was recorded.",
+    )
+    cache: CacheUse | None = Field(
+        default=None, description="Null for a scan without a cache, which is the default."
     )
     vuln_lookup: VulnLookup = Field(default_factory=VulnLookup)
     lockfiles_unparsed: list[str] = Field(
@@ -132,6 +175,19 @@ class Inventory(BaseModel):
     _rel_index: dict[tuple[str, str, str], Relationship] = PrivateAttr(default_factory=dict)
     _rel_indexed: tuple[int, int] = PrivateAttr(default=(0, 0))
 
+    @field_validator("entities", mode="before")
+    @classmethod
+    def _concrete_entities(cls, value: Any) -> Any:
+        """Read each entity back as its own class, or its specific fields are lost."""
+        if not isinstance(value, list):
+            return value
+        return [
+            ENTITY_CLASSES.get(str(item.get("type")), Entity).model_validate(item)
+            if isinstance(item, dict)
+            else item
+            for item in value
+        ]
+
     def add_entity(self, entity: Entity) -> Entity:
         """Add an entity, merging evidence into any existing match by natural key.
 
@@ -141,6 +197,9 @@ class Inventory(BaseModel):
         index = self._entity_index()
         key = entity.natural_key()
         existing = index.get(key)
+        if isinstance(existing, (Model, Dataset)):
+            existing = self._same_provider(existing, entity)
+            key = entity.natural_key()
         if existing is not None:
             _merge_entity(existing, entity)
             return existing
@@ -148,6 +207,38 @@ class Inventory(BaseModel):
         index[key] = entity
         self._indexed = (id(self.entities), len(self.entities))
         return entity
+
+    def _same_provider(self, first: Entity, entity: Entity) -> Entity | None:
+        """The known component that ``entity`` is another sighting of.
+
+        One name at two providers is two components.  The first keeps the plain
+        id; ``entity`` gets a scope and None is returned if it is a new one.  A
+        sighting without a provider belongs to the only candidate, or to none
+        of several.
+        """
+        provider = entity.provider_key()
+        scoped = [
+            e
+            for e in self.entities
+            if e.provider_scope and e.type is entity.type
+            and e.name.strip().lower() == entity.name.strip().lower()
+        ]
+        if not scoped and (
+            provider is None
+            or first.provider_key() in {None, provider}
+            or _provider_is_guess(first)
+            or _provider_is_guess(entity)
+        ):
+            return first
+        if _provider_is_guess(entity):
+            provider = None
+        for known in (first, *scoped):
+            if known.provider_key() == provider:
+                return known
+        entity.provider_scope = provider or "unattributed"
+        if provider is None and isinstance(entity, Model):
+            entity.provider = None
+        return None
 
     def _entity_index(self) -> dict[tuple[str, str], Entity]:
         """The dedupe index, rebuilt if ``entities`` was replaced or filtered."""
@@ -233,6 +324,13 @@ def dependencies_resolved(entity: Entity) -> bool:
     )
 
 
+def _provider_is_guess(entity: Entity) -> bool:
+    """Only the pattern layer saw it, which infers the provider from the name."""
+    return bool(entity.source_evidence) and all(
+        evidence.matched_pattern == "llm-model-id" for evidence in entity.source_evidence
+    )
+
+
 def _merge_evidence(into: Entity, other: Entity) -> None:
     """Union ``other``'s evidence into ``into`` without duplicating locations."""
     seen = {(e.file, e.line_start, e.line_end, e.matched_pattern) for e in into.source_evidence}
@@ -245,6 +343,7 @@ def _merge_evidence(into: Entity, other: Entity) -> None:
 
 def _merge_entity(into: Entity, other: Entity) -> None:
     """Merge additive detector analysis without changing the stable natural key."""
+    guessed = _provider_is_guess(into) and not _provider_is_guess(other)
     _merge_evidence(into, other)
     _extend_unique(into.detector_ids, other.detector_ids)
     _extend_unique(into.source_contexts, other.source_contexts)
@@ -278,11 +377,18 @@ def _merge_entity(into: Entity, other: Entity) -> None:
         into.value_resolution = other.value_resolution
 
     if isinstance(into, Model) and isinstance(other, Model):
+        # A call site knows the provider; the pattern layer reads it off the name.
+        if guessed and other.provider:
+            into.provider = other.provider
         into.provider = into.provider or other.provider
         into.revision = into.revision or other.revision
         into.revision_pinned = into.revision_pinned or other.revision_pinned
         into.environment_variable = into.environment_variable or other.environment_variable
         _extend_unique(into.formats, other.formats)
+        _extend_unique(into.references, other.references)
+        _extend_unique(into.base_models, other.base_models)
+        into.digest = into.digest or other.digest
+        into.facts = {**other.facts, **into.facts}
     elif isinstance(into, Service) and isinstance(other, Service):
         into.endpoint = into.endpoint or other.endpoint
     elif isinstance(into, Agent) and isinstance(other, Agent):

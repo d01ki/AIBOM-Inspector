@@ -10,6 +10,26 @@
   or a drift verdict, because those claims need a parse tree to be honest.
   Anything else — every other language, and any construct the regex rules do
   not name — is not analyzed at all.
+- `asset_id` tells prompts and agents, which have no name in the code, apart by
+  file, kind and order. Moving lines keeps it. Inserting a prompt or agent of the
+  same kind *before* another one in the file shifts the ids of the later ones, and
+  renaming a file changes the ids of the prompts, agents and tools in it.
+  An asset first seen without a provider gets another `asset_id` once one is known.
+- Model facts: an Azure deployment is recognized in Python only
+  (`AzureOpenAI`, `AzureChatOpenAI`), and not for a client kept in an attribute
+  such as `self.client`. A deployment name does not say which model it serves.
+- `resolved_revision` is the hub's answer at lookup time. An `--hf-cache` entry
+  has no expiry, so for a branch it can be an old one. Entries cached without a
+  commit hash have the reason `not_reported`.
+- License, base models and datasets from a model card are the publisher's claims.
+  Nothing checks them. Weight files over 100 MB are not hashed.
+- `stats.coverage` counts files, by extension, as analyzed, partial,
+  unsupported, failed or excluded. It is **not a detection rate**: 100% means
+  every in-scope file was processed, not that everything in it was found.
+  JS/TS path analysis is always `partial`, because its parser models a subset
+  and does not report what it skipped. Files under ignored directories
+  (`node_modules`, `.venv`, …), files with an extension outside the language
+  list in `coverage.py`, and dependency manifests are not counted.
 - Dependency manifests are parsed for PyPI, npm, Go, crates.io, Maven,
   RubyGems, Packagist and NuGet. Lockfiles are read for **npm
   (`package-lock.json`, `pnpm-lock.yaml` v5/v6/v9, `yarn.lock` classic and
@@ -102,6 +122,11 @@
   `aibom diff` reports a file the baseline could analyze and the candidate
   cannot as a High change. The JS/TS parser is tolerant and never reports a
   syntax error, so a badly broken JS/TS file is analyzed in part, silently.
+- `analysis_quality` in a drift report (`complete` / `incomplete`) only says
+  whether every production Python and JS/TS file was read and parsed. `complete`
+  does not mean that every construct in them is supported, that other languages
+  had path analysis, or that nothing was missed. A directory that cannot be
+  listed is skipped and not counted.
 - An agent is followed from its run call to `Agent(...)` through assignments,
   imports and factories (in JS/TS, a factory with one `return`). Not followed: an
   agent passed as a parameter
@@ -263,3 +288,23 @@ claim.
   accuracy*. Verdict accuracy is not measured on external repositories.
 - The symlink-escape test is skipped on Windows hosts without symlink
   privilege; the containment check itself is platform-independent.
+
+## Confidential text in reports
+
+Redaction works on patterns. It can miss a credential in a form it does not know
+that is assigned to a neutral name (`x = "..."`), and a quoted text of one or two
+words that is not assigned to a prompt-like name. Names are kept, since they are
+what the inventory is about: files, models, agents, tools, packages, and hosts.
+A prompt is identified by an unsalted SHA-256, so somebody who already has a
+text can confirm that it is the one in use. Read a report before publishing it.
+
+## Scan cache
+
+- Every file is still read, to see whether it changed, and components are still
+  merged and linked again. A repeated scan is faster, not free.
+- Files that import each other form one group, and a change in one of them
+  analyzes all of them again. In a project where everything is connected, a
+  change to any source file costs nearly as much as a full scan.
+- Entries are protected against damage by a checksum, not against someone who can
+  write to the directory.
+- The web API and agent identity analysis do not use the cache.

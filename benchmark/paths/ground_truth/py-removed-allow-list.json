@@ -1,0 +1,40 @@
+{
+  "id": "py-removed-allow-list",
+  "language": "python",
+  "situation": "removed",
+  "notes": [
+    "The request only selects one of two constant texts."
+  ],
+  "agents": {
+    "styled": {
+      "baseline": {
+        "file": "app.py",
+        "text": "Agent("
+      },
+      "candidate": {
+        "file": "app.py",
+        "text": "Agent("
+      }
+    }
+  },
+  "baseline": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "instruction",
+        "agent": "styled",
+        "tool": "run_command",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

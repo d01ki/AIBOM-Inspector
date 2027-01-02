@@ -123,6 +123,36 @@ PY
 done
 ```
 
+## Paths and changes
+
+`python -m benchmark.paths.evaluate` scores untrusted-input paths, and what two
+revisions added or removed, on labeled cases in `paths/`. It needs no checkout.
+Rules, first-run numbers and bias: `docs/benchmark-methodology.md`.
+
+To add a case: write `paths/cases/<id>.case` and `paths/ground_truth/<id>.json`
+**before** scanning the code, commit both, run once with a new `--out` name and
+`--freeze`, and point `tests/test_path_benchmark.py` at that report. Keep the
+earlier first run.
+
+## Time and memory
+
+```bash
+python -m benchmark.performance.measure                 # the project it builds, 840 files
+python -m benchmark.performance.measure --target DIR    # a directory of your own, read only
+```
+
+It builds the same project every time (its digest is in the report), runs every
+scan five times in a new process, and reports the median time, peak memory and
+files reused. Exit code 1 means that a scan with a cache found something else
+than one without. `--out NAME` writes `NAME.json` and `NAME.md`; the checked-in
+run is [reports/performance-latest.md](reports/performance-latest.md). Compare
+times only from one machine.
+
+What the measurement led to: of 3.2 s, nearly all was spent reading and matching
+single files, so results per file are what is worth keeping. Two steps that did
+needless work were fixed for every scan (3.2 s to 2.7 s): a pattern built again
+for each line, and a table of all components built again for each file.
+
 ## Competitor comparison
 
 `competitors/compare.py` runs other scanners next to AIBOM Inspector on the

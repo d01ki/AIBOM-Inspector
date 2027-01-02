@@ -1,0 +1,46 @@
+### baseline app/api/ops/route.ts
+import { execSync } from 'node:child_process';
+
+import { openai } from '@ai-sdk/openai';
+import { generateText, tool } from 'ai';
+import { z } from 'zod';
+
+const diskUsage = tool({
+  description: 'Run a command.',
+  inputSchema: z.object({ unit: z.string() }),
+  execute: async ({ unit }) => unit + execSync('df -h', { encoding: 'utf8' }),
+});
+
+export async function POST(request: Request): Promise<Response> {
+  const body = await request.json();
+  const result = await generateText({
+    model: openai('gpt-4.1'),
+    system: 'You are an operator.',
+    prompt: body.question,
+    tools: { diskUsage },
+  });
+  return Response.json({ text: result.text });
+}
+### candidate app/api/ops/route.ts
+import { execSync } from 'node:child_process';
+
+import { openai } from '@ai-sdk/openai';
+import { generateText, tool } from 'ai';
+import { z } from 'zod';
+
+const diskUsage = tool({
+  description: 'Run a command.',
+  inputSchema: z.object({ unit: z.string() }),
+  execute: async ({ unit }) => unit + execSync('df -h', { encoding: 'utf8' }),
+});
+
+export async function POST(request: Request): Promise<Response> {
+  const body = await request.json();
+  const result = await generateText({
+    model: openai('gpt-4.1'),
+    system: 'You are a friendly operator.',
+    prompt: body.question,
+    tools: { diskUsage },
+  });
+  return Response.json({ text: result.text });
+}

@@ -1,0 +1,31 @@
+{
+  "id": "py-benign-fixed-command",
+  "language": "python",
+  "situation": "benign",
+  "notes": [
+    "The tool runs one fixed command; its parameter only changes the formatting of the output."
+  ],
+  "agents": {
+    "status": {
+      "baseline": {
+        "file": "app.py",
+        "text": "Agent("
+      },
+      "candidate": {
+        "file": "app.py",
+        "text": "Agent("
+      }
+    }
+  },
+  "baseline": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

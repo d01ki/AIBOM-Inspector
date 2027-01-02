@@ -23,6 +23,7 @@ import ast
 import json
 import re
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
@@ -47,6 +48,9 @@ MAX_CALL_DEPTH = 4
 MAX_CALL_SITES = 8
 MAX_TRACE_STEPS = 4_000
 _MAX_REEXPORT_HOPS = 6
+
+_AI_MODULES = frozenset({"ai", "openai", "langchain", "@anthropic-ai/sdk"})
+_AI_MODULE_PREFIXES = ("@ai-sdk/", "@openai/", "@anthropic-ai/", "@langchain/", "@openrouter/")
 
 _JS_EXTENSIONS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 _TRAILING_COMMA = re.compile(r",(\s*[}\]])")
@@ -104,6 +108,9 @@ class ProjectIndex:
     #: ``compilerOptions.paths`` as (prefix, star?, [target prefixes])
     ts_paths: list[tuple[str, bool, list[str]]] = field(default_factory=list)
     ts_base: str = ""
+    #: whether any JS/TS file of the project imports an AI SDK, also one that is
+    #: not in this index because its results are known
+    js_uses_ai: bool = False
     _py_names: dict[str, list[str]] = field(default_factory=dict)
     _py_callers: dict[tuple[str, str], list[tuple[PythonModule, ast.Call]]] | None = None
     _js_callers: dict[tuple[str, str], list[tuple[JsModule, CallExpr]]] | None = None
@@ -113,11 +120,60 @@ class ProjectIndex:
 
     def add_python(self, module: PythonModule) -> None:
         self.python[module.relative_path] = module
-        for name in _python_module_names(module.relative_path):
-            self._py_names.setdefault(name, []).append(module.relative_path)
+        self.add_python_name(module.relative_path)
+
+    def add_python_name(self, path: str) -> None:
+        """Make a file count when a name is ambiguous, also without its module."""
+        for name in _python_module_names(path):
+            paths = self._py_names.setdefault(name, [])
+            if path not in paths:
+                paths.append(path)
 
     def add_javascript(self, module: JsModule) -> None:
         self.javascript[module.relative_path] = module
+        self.js_uses_ai = self.js_uses_ai or imports_ai(module.imports)
+
+    def python_imports(
+        self, files: dict[str, list[tuple[str, int]]]
+    ) -> dict[str, dict[str, str]]:
+        """What each name resolves to that a file can reach through its imports.
+
+        ``files`` has the imported names and levels of every Python file, all of
+        which are known by :meth:`add_python_name`.  :meth:`python_module` gives
+        the same answers; the names it is asked for are those below.
+        """
+        below: dict[str, set[str]] = defaultdict(set)
+        for name in self._py_names:
+            parts = name.split(".")
+            for size in range(1, len(parts)):
+                below[".".join(parts[:size])].add(name)
+        found: dict[str, dict[str, str]] = {}
+        for path, names in files.items():
+            targets = found[path] = {}
+            for dotted, level in names:
+                full = _python_absolute(path, dotted, level)
+                # `a.b.c` may be the name `c` in the module `a.b`, and
+                # `import pkg` may be used as `pkg.mod.f`.
+                parts = full.split(".")
+                asked = {".".join(parts[:size]) for size in range(1, len(parts) + 1)}
+                for name in asked | below.get(full, set()):
+                    target = self._python_path(name, relative=level > 0)
+                    if target is not None:
+                        targets[f"{'.' if level else ''}{name}"] = target
+        return found
+
+    def javascript_imports(self, files: dict[str, list[str]]) -> dict[str, set[str]]:
+        """Every file that an import of a file can mean."""
+        return {
+            path: {
+                candidate
+                for specifier in specifiers
+                for base in self._js_bases(path, specifier)
+                for candidate in _js_candidates(base)
+                if candidate in files
+            }
+            for path, specifiers in files.items()
+        }
 
     def load_tsconfig(self, text: str, directory: str = "") -> None:
         """Read ``baseUrl`` and ``paths`` from a tsconfig/jsconfig, if parseable."""
@@ -154,29 +210,22 @@ class ProjectIndex:
 
     def python_module(self, importer: PythonModule, dotted: str, level: int) -> PythonModule | None:
         """Resolve an import of ``dotted`` (with relative ``level``) to a module."""
-        if level:
-            package = PurePosixPath(importer.relative_path).parent
-            for _ in range(level - 1):
-                package = package.parent
-            base = "" if str(package) == "." else str(package).replace("/", ".")
-            dotted = ".".join(part for part in (base, dotted) if part)
-            candidates = [
-                path
-                for path in self._py_names.get(dotted, [])
-                if _python_dotted(path) == dotted
-            ]
-        else:
-            candidates = self._py_names.get(dotted, [])
-            exact = [path for path in candidates if _python_dotted(path) == dotted]
-            if exact:
-                candidates = exact
-            elif "." not in dotted:
-                # `import json` must never bind to some project's utils/json.py.
-                return None
-        unique = sorted(set(candidates))
-        if len(unique) != 1:
+        path = self._python_path(
+            _python_absolute(importer.relative_path, dotted, level), relative=level > 0
+        )
+        return self.python.get(path) if path is not None else None
+
+    def _python_path(self, dotted: str, *, relative: bool) -> str | None:
+        """The one file that ``dotted`` names; None if there is none, or several."""
+        candidates = self._py_names.get(dotted, [])
+        exact = [path for path in candidates if _python_dotted(path) == dotted]
+        if exact or relative:
+            candidates = exact
+        elif "." not in dotted:
+            # `import json` must never bind to some project's utils/json.py.
             return None
-        return self.python.get(unique[0])
+        unique = set(candidates)
+        return unique.pop() if len(unique) == 1 else None
 
     def python_symbol(self, module: PythonModule, name: str) -> PySymbolRef | None:
         """Follow an imported local name to the module that defines it."""
@@ -265,9 +314,16 @@ class ProjectIndex:
 
     def js_module(self, importer: JsModule, specifier: str) -> JsModule | None:
         """Resolve an import specifier to a project module, or None."""
+        for base in self._js_bases(importer.relative_path, specifier):
+            found = self._js_file(base)
+            if found is not None:
+                return found
+        return None
+
+    def _js_bases(self, importer: str, specifier: str) -> list[str]:
         bases: list[str] = []
         if specifier.startswith(("./", "../")) or specifier in {".", ".."}:
-            bases.append(_join(str(PurePosixPath(importer.relative_path).parent), specifier))
+            bases.append(_join(str(PurePosixPath(importer).parent), specifier))
         else:
             for prefix, star, targets in self.ts_paths:
                 if star and specifier.startswith(prefix):
@@ -277,24 +333,10 @@ class ProjectIndex:
                 if not star and specifier == prefix:
                     bases.extend(targets)
                     break
-        for base in bases:
-            found = self._js_file(base)
-            if found is not None:
-                return found
-        return None
+        return bases
 
     def _js_file(self, base: str) -> JsModule | None:
-        base = base.strip("/")
-        stem = base
-        for extension in (".js", ".jsx", ".mjs", ".cjs"):
-            # TS sources import `./x.js` and mean `./x.ts`.
-            if base.endswith(extension):
-                stem = base[: -len(extension)]
-                break
-        candidates = [base]
-        candidates.extend(f"{stem}{extension}" for extension in _JS_EXTENSIONS)
-        candidates.extend(f"{base}/index{extension}" for extension in _JS_EXTENSIONS)
-        for candidate in candidates:
+        for candidate in _js_candidates(base):
             module = self.javascript.get(candidate)
             if module is not None:
                 return module
@@ -382,6 +424,29 @@ class ProjectIndex:
 
 
 # -- helpers ------------------------------------------------------------------
+
+
+def imports_ai(specifiers: Iterable[str]) -> bool:
+    """Whether one of the imported packages is an AI SDK."""
+    return any(
+        source in _AI_MODULES or source.startswith(_AI_MODULE_PREFIXES) for source in specifiers
+    )
+
+
+def _js_candidates(base: str) -> list[str]:
+    """The files that an import of ``base`` can mean, in order of preference."""
+    base = base.strip("/")
+    stem = base
+    for extension in (".js", ".jsx", ".mjs", ".cjs"):
+        # TS sources import `./x.js` and mean `./x.ts`.
+        if base.endswith(extension):
+            stem = base[: -len(extension)]
+            break
+    return [
+        base,
+        *(f"{stem}{extension}" for extension in _JS_EXTENSIONS),
+        *(f"{base}/index{extension}" for extension in _JS_EXTENSIONS),
+    ]
 
 
 def _strip_json_comments(text: str) -> str:
@@ -499,6 +564,17 @@ def _python_dotted_name(node: ast.AST) -> str | None:
         parent = _python_dotted_name(node.value)
         return f"{parent}.{node.attr}" if parent else None
     return None
+
+
+def _python_absolute(importer: str, dotted: str, level: int) -> str:
+    """The name from the root of the project that a relative import stands for."""
+    if not level:
+        return dotted
+    package = PurePosixPath(importer).parent
+    for _ in range(level - 1):
+        package = package.parent
+    base = "" if str(package) == "." else str(package).replace("/", ".")
+    return ".".join(part for part in (base, dotted) if part)
 
 
 def _python_dotted(path: str) -> str:

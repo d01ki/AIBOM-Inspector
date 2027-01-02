@@ -10,8 +10,9 @@ from __future__ import annotations
 import hashlib
 import re
 from enum import Enum
+from typing import Any
 
-from pydantic import BaseModel, Field, computed_field
+from pydantic import BaseModel, Field, computed_field, field_validator
 
 from aibom.models.analysis import (
     ConfidenceFactors,
@@ -21,6 +22,8 @@ from aibom.models.analysis import (
     ValueResolution,
 )
 from aibom.models.evidence import Evidence
+from aibom.models.model_facts import ModelFact, ModelReference, VersionKind
+from aibom.redaction import redact_urls
 
 _RE_HF_REPO_ID = re.compile(r"[A-Za-z0-9][\w\-.]*/[\w\-.]+", re.ASCII)
 
@@ -89,16 +92,43 @@ class Entity(BaseModel):
     reachability_path: list[str] = Field(default_factory=list)
     source_contexts: list[SourceContext] = Field(default_factory=list)
     value_resolution: ValueResolution = ValueResolution.NOT_APPLICABLE
+    asset_id: str | None = Field(
+        default=None,
+        description="The logical component, without line numbers; see aibom.identity.",
+    )
+    version_id: str | None = Field(
+        default=None,
+        description="The asset with this declared content; null when the content is unknown.",
+    )
+    provider_scope: str | None = Field(
+        default=None,
+        description="Set when another provider's component of the same name was seen first; "
+        "part of `id` then, so that the two do not share one.",
+    )
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _without_url_credentials(cls, value: Any) -> Any:
+        """A version, a registry or a name may be a URL that carries a login."""
+        return redact_urls(value) if isinstance(value, str) else value
 
     @computed_field  # type: ignore[prop-decorator]
     @property
     def id(self) -> str:
         """Deterministic identity: ``<type>:<hash(name)>``."""
-        return f"{self.type.value}:{_slug(self.type.value, self.name)}"
+        return f"{self.type.value}:{_slug(self.type.value, self.name, self.provider_scope or '')}"
 
     def natural_key(self) -> tuple[str, str]:
         """Key used to deduplicate entities across collectors."""
-        return (self.type.value, self.name.strip().lower())
+        name = self.name.strip().lower()
+        return (
+            self.type.value,
+            f"{name}\x1f{self.provider_scope}" if self.provider_scope else name,
+        )
+
+    def provider_key(self) -> str | None:
+        """Who supplies it, where two suppliers can use the same name."""
+        return None
 
 
 class Model(Entity):
@@ -106,8 +136,31 @@ class Model(Entity):
 
     type: EntityType = EntityType.MODEL
     provider: str | None = Field(default=None, description="e.g. 'huggingface', 'openai'.")
-    revision: str | None = Field(default=None, description="Pinned commit/tag, if any.")
-    revision_pinned: bool = Field(default=False)
+    revision: str | None = Field(
+        default=None, description="First revision a call asks for: a commit, or a branch or tag."
+    )
+    revision_pinned: bool = Field(
+        default=False, description="Every call asks for a full commit hash."
+    )
+    references: list[ModelReference] = Field(
+        default_factory=list, description="The calls that name the model, each with its version."
+    )
+    version_kind: VersionKind | None = Field(
+        default=None, description="The weakest version kind over all calls."
+    )
+    resolved_revision: str | None = Field(
+        default=None,
+        description="Commit the hub returned for the requested version at lookup time.",
+    )
+    digest: str | None = Field(default=None, description="SHA-256 of a local weight file.")
+    base_models: list[str] = Field(default_factory=list, description="Models it is derived from.")
+    datasets: list[str] = Field(
+        default_factory=list, description="Training datasets, by the publisher's account."
+    )
+    facts: dict[str, ModelFact] = Field(
+        default_factory=dict,
+        description="Per field: where the value comes from, or why there is none.",
+    )
     formats: list[str] = Field(
         default_factory=list, description="Serialization formats seen (safetensors, gguf, pickle…)."
     )
@@ -126,6 +179,14 @@ class Model(Entity):
         description="Environment variable supplying the model when statically identifiable.",
     )
 
+    @property
+    def deployment_ids(self) -> list[str]:
+        """Names of provider deployments; which model one serves is not in the code."""
+        return sorted({r.deployment_id for r in self.references if r.deployment_id})
+
+    def provider_key(self) -> str | None:
+        return self.provider
+
 
 class Dataset(Entity):
     """A dataset reference."""
@@ -141,6 +202,9 @@ class Dataset(Entity):
     resolved: bool = Field(
         default=False, description="True once a resolver has enriched this entity."
     )
+
+    def provider_key(self) -> str | None:
+        return self.source
 
 
 class ToolCapability(BaseModel):
@@ -363,9 +427,12 @@ class Package(Entity):
         default=None, description="File the digest belongs to (a package may ship several)."
     )
 
+    def provider_key(self) -> str | None:
+        return self.ecosystem
+
     def natural_key(self) -> tuple[str, str]:
         """Packages dedupe per ecosystem — 'openai' on PyPI and npm are distinct."""
-        eco = (self.ecosystem or "").lower()
+        eco = (self.provider_key() or "").lower()
         return (self.type.value, f"{eco}:{self.name.strip().lower()}")
 
     @computed_field  # type: ignore[prop-decorator]
@@ -408,3 +475,19 @@ class Relationship(BaseModel):
     target_id: str
     relationship: RelationshipType
     source_evidence: list[Evidence] = Field(default_factory=list)
+    relationship_id: str | None = Field(
+        default=None, description="The same edge between the same two assets in any scan."
+    )
+
+
+#: Concrete class per ``type``, to read an inventory JSON back.
+ENTITY_CLASSES: dict[str, type[Entity]] = {
+    EntityType.MODEL.value: Model,
+    EntityType.DATASET.value: Dataset,
+    EntityType.PROMPT.value: Prompt,
+    EntityType.AGENT.value: Agent,
+    EntityType.SERVICE.value: Service,
+    EntityType.PACKAGE.value: Package,
+    EntityType.LICENSE.value: License,
+    EntityType.TOOL.value: Tool,
+}

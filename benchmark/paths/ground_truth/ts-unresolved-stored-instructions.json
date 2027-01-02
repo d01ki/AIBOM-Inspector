@@ -1,0 +1,44 @@
+{
+  "id": "ts-unresolved-stored-instructions",
+  "language": "typescript",
+  "situation": "unresolved",
+  "notes": [],
+  "agents": {
+    "ops": {
+      "baseline": {
+        "file": "app/api/ops/route.ts",
+        "text": "await generateText({"
+      },
+      "candidate": {
+        "file": "app/api/ops/route.ts",
+        "text": "await generateText({"
+      }
+    }
+  },
+  "baseline": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [],
+    "unresolved": [
+      {
+        "region": "instruction",
+        "agent": "ops",
+        "tool": "runCommand",
+        "operation": "command_execution"
+      }
+    ],
+    "unanalyzable": []
+  },
+  "undetermined_changes": [
+    {
+      "region": "instruction",
+      "agent": "ops",
+      "tool": "runCommand",
+      "operation": "command_execution",
+      "reason": "unresolved"
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "id": "ts-unanalyzable-size",
+  "language": "typescript",
+  "situation": "unanalyzable",
+  "notes": [
+    "The same code, padded with a comment beyond the documented 2 MB limit."
+  ],
+  "agents": {
+    "ops": {
+      "baseline": {
+        "file": "app/api/ops/route.ts",
+        "text": "await generateText({"
+      },
+      "candidate": {
+        "file": "app/api/ops/route.ts",
+        "text": "await generateText({"
+      }
+    }
+  },
+  "baseline": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "instruction",
+        "agent": "ops",
+        "tool": "runCommand",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": [
+      "app/api/ops/route.ts"
+    ]
+  },
+  "undetermined_changes": [
+    {
+      "region": "instruction",
+      "agent": "ops",
+      "tool": "runCommand",
+      "operation": "command_execution",
+      "reason": "unanalyzable"
+    }
+  ]
+}

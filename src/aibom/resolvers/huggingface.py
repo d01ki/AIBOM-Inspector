@@ -19,13 +19,23 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import quote
 
 from aibom.inventory import Inventory
+from aibom.models.analysis import ValueResolution
 from aibom.models.entities import Dataset, Model, is_hf_repo_id
+from aibom.models.model_facts import (
+    FactStatus,
+    ModelFact,
+    UnavailableReason,
+    VersionKind,
+    is_commit,
+)
 
 _HF_API = "https://huggingface.co/api"
 _USER_AGENT = "aibom-inspector (+https://github.com/d01ki/AIBOM-Inspector)"
@@ -39,10 +49,26 @@ _FORMAT_BY_SUFFIX = {
 }
 
 
+_HTTP_REASONS = {
+    401: UnavailableReason.ACCESS_DENIED,  # also the hub's answer for a repo that does not exist
+    403: UnavailableReason.ACCESS_DENIED,
+    404: UnavailableReason.NOT_FOUND,
+    429: UnavailableReason.RATE_LIMITED,
+}
+_RE_REVISION = re.compile(r"[A-Za-z0-9][\w.\-]*(?:/[\w\-][\w.\-]*)*", re.ASCII)
+_RE_CARD_NAME = re.compile(r"[A-Za-z0-9][\w.\-]*(?:/[\w.\-]+)?", re.ASCII)
+_HUB_FIELDS = ("resolved_revision", "license", "base_models", "datasets")
+
+
+def _is_revision(value: str) -> bool:
+    """It comes from scanned code and becomes part of a URL and a cache file name."""
+    return len(value) <= 200 and _RE_REVISION.fullmatch(value) is not None
+
+
 class HubClient(Protocol):
     """Minimal read-only hub client contract (so tests can fake it)."""
 
-    def fetch_model(self, repo_id: str) -> dict[str, Any] | None: ...
+    def fetch_model(self, repo_id: str, revision: str | None = None) -> dict[str, Any] | None: ...
     def fetch_dataset(self, repo_id: str) -> dict[str, Any] | None: ...
 
 
@@ -63,38 +89,55 @@ class HFClient:
         self.cache_dir = Path(cache_dir).expanduser() if cache_dir else None
         self.timeout = timeout
         self.offline = offline
+        #: Why the last fetch returned None.
+        self.failure: UnavailableReason | None = None
 
-    def fetch_model(self, repo_id: str) -> dict[str, Any] | None:
-        return self._fetch("models", repo_id)
+    def fetch_model(self, repo_id: str, revision: str | None = None) -> dict[str, Any] | None:
+        return self._fetch("models", repo_id, revision)
 
     def fetch_dataset(self, repo_id: str) -> dict[str, Any] | None:
         return self._fetch("datasets", repo_id)
 
     # -- internals -------------------------------------------------------------
 
-    def _fetch(self, kind: str, repo_id: str) -> dict[str, Any] | None:
-        cached = self._cache_read(kind, repo_id)
+    def _fetch(
+        self, kind: str, repo_id: str, revision: str | None = None
+    ) -> dict[str, Any] | None:
+        self.failure = None
+        if revision is not None and not _is_revision(revision):
+            return self._failed(UnavailableReason.INVALID_VERSION)
+        entry = repo_id if revision is None else f"{repo_id}@{quote(revision, safe='')}"
+        cached = self._cache_read(kind, entry)
         if cached is not None:
             return cached
         if self.offline:
-            return None
+            return self._failed(UnavailableReason.NOT_CACHED)
         url = f"{_HF_API}/{kind}/{repo_id}"
+        if revision is not None:
+            url += f"/revision/{quote(revision, safe='')}"
         req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310
                 data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return self._failed(_HTTP_REASONS.get(exc.code, UnavailableReason.NETWORK_ERROR))
+        except ValueError:
+            return self._failed(UnavailableReason.INVALID_RESPONSE)
         except (
             urllib.error.URLError,
             http.client.HTTPException,  # e.g. a reply cut off mid-body
             TimeoutError,
-            ValueError,
             OSError,
         ):
-            return None
+            return self._failed(UnavailableReason.NETWORK_ERROR)
         if not isinstance(data, dict):
-            return None
-        self._cache_write(kind, repo_id, data)
+            return self._failed(UnavailableReason.INVALID_RESPONSE)
+        self._cache_write(kind, entry, data)
         return data
+
+    def _failed(self, reason: UnavailableReason) -> dict[str, Any] | None:
+        self.failure = reason
+        return None
 
     def _cache_path(self, kind: str, repo_id: str) -> Path | None:
         if self.cache_dir is None:
@@ -141,13 +184,30 @@ class HuggingFaceResolver:
     # -- per-entity ------------------------------------------------------------
 
     def _resolve_model(self, model: Model) -> None:
-        if model.provider != "huggingface" or not is_hf_repo_id(model.name):
+        if model.provider != "huggingface":
             return
-        meta = self.client.fetch_model(model.name)
+        if model.value_resolution is ValueResolution.UNRESOLVED:
+            return
+        if not is_hf_repo_id(model.name):
+            _unavailable(model, UnavailableReason.UNSUPPORTED_NAME)
+            return
+        wanted = {
+            (r.requested_version, r.kind is VersionKind.UNRESOLVED) for r in model.references
+        } or {(model.revision, False)}
+        # With several versions, or an unknown one, only the default branch can be asked for.
+        revision, unresolved = next(iter(wanted)) if len(wanted) == 1 else (None, False)
+        meta = (
+            self.client.fetch_model(model.name)
+            if revision is None
+            else self.client.fetch_model(model.name, revision)
+        )
         if meta is None:
+            failure = getattr(self.client, "failure", None)
+            _unavailable(model, failure or UnavailableReason.NOT_FOUND)
             return
+        _record_revision(model, meta, revision, unresolved, several=len(wanted) > 1)
+        _record_card(model, meta)
         model.author = model.author or meta.get("author") or model.name.split("/", 1)[0]
-        model.license = model.license or _license_from(meta)
         model.downloads = _as_int(meta.get("downloads"))
         model.gated = _as_gated(meta.get("gated"))
         model.last_modified = _as_str(meta.get("lastModified"))
@@ -156,9 +216,6 @@ class HuggingFaceResolver:
         for fmt in _formats_from(siblings):
             if fmt not in model.formats:
                 model.formats.append(fmt)
-        # If the reference pinned a revision, record the resolved commit SHA.
-        if model.revision_pinned and not model.revision and meta.get("sha"):
-            model.revision = _as_str(meta.get("sha"))
         model.resolved = True
 
     def _resolve_dataset(self, dataset: Dataset) -> None:
@@ -178,6 +235,62 @@ class HuggingFaceResolver:
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
+
+
+def _unavailable(model: Model, reason: UnavailableReason) -> None:
+    for field in _HUB_FIELDS:
+        model.facts[field] = ModelFact(status=FactStatus.UNAVAILABLE, reason=reason)
+
+
+def _record_revision(
+    model: Model, meta: dict[str, Any], requested: str | None, unresolved: bool, *, several: bool
+) -> None:
+    sha = _as_str(meta.get("sha"))
+    reason = None
+    if several:
+        reason = UnavailableReason.MULTIPLE_VERSIONS
+    elif unresolved:
+        reason = UnavailableReason.EXPRESSION_UNRESOLVED
+    elif not is_commit(sha):
+        reason = UnavailableReason.NOT_REPORTED
+    elif is_commit(requested) and sha != requested:
+        reason = UnavailableReason.MISMATCH
+    if reason is not None:
+        model.facts["resolved_revision"] = ModelFact(status=FactStatus.UNAVAILABLE, reason=reason)
+        return
+    model.resolved_revision = sha
+    model.facts["resolved_revision"] = ModelFact(
+        status=FactStatus.CONFIRMED, source=f"huggingface:{model.name}@{requested or 'HEAD'}"
+    )
+
+
+def _record_card(model: Model, meta: dict[str, Any]) -> None:
+    """License, base models and datasets: what the publisher wrote, not a check of it."""
+    raw = meta.get("cardData")
+    card = raw if isinstance(raw, dict) else {}
+    model.license = model.license or _license_from(meta)
+    model.base_models = _card_names(card.get("base_model"))
+    model.datasets = _card_names(card.get("datasets"))
+    sha = _as_str(meta.get("sha"))
+    reported = ModelFact(
+        status=FactStatus.REPORTED,
+        source=f"huggingface:{model.name}" + (f"@{sha}" if is_commit(sha) else ""),
+    )
+    missing = ModelFact(status=FactStatus.UNAVAILABLE, reason=UnavailableReason.NOT_DECLARED)
+    for field in ("license", "base_models", "datasets"):
+        model.facts[field] = reported if getattr(model, field) else missing
+
+
+def _card_names(value: Any) -> list[str]:
+    """Names on a card are free text by a stranger; keep those shaped like a repo id."""
+    items = value if isinstance(value, list) else [value]
+    return list(
+        dict.fromkeys(
+            item
+            for item in items
+            if isinstance(item, str) and len(item) <= 200 and _RE_CARD_NAME.fullmatch(item)
+        )
+    )
 
 
 def _sibling_names(meta: dict[str, Any]) -> list[str]:

@@ -11,30 +11,37 @@ import ast
 import contextlib
 import hashlib
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Iterator
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
 
+from aibom.cache import ScanCache
 from aibom.collectors.base import Collector
+from aibom.collectors.incremental import FileResult, ScanPlan, SourceFile, imports_of
 from aibom.collectors.walk import repo_files
+from aibom.credentials import (
+    has_secret_assignment,
+    is_provider_key,
+    is_secret_literal,
+    provider_keys,
+)
 from aibom.detectors.base import ScanContext
 from aibom.detectors.javascript.parser import JsModule, parse_javascript
-from aibom.detectors.project import ProjectIndex
+from aibom.detectors.project import ProjectIndex, imports_ai
 from aibom.detectors.python.parser import (
     PythonModule,
     classify_source_context,
     parse_python,
 )
 from aibom.detectors.registry import DetectorRegistry, default_registry
-from aibom.detectors.secrets import (
-    has_secret_assignment,
-    is_provider_key,
-    is_secret_literal,
-    provider_keys,
-    redact,
+from aibom.inventory import CacheUse, Inventory
+from aibom.model_facts import describe_weight_file
+from aibom.models.analysis import (
+    ConfidenceFactors,
+    IncompleteReason,
+    UsageState,
+    ValueResolution,
 )
-from aibom.inventory import Inventory
-from aibom.models.analysis import ConfidenceFactors, UsageState, ValueResolution
 from aibom.models.entities import (
     Agent,
     Dataset,
@@ -46,7 +53,9 @@ from aibom.models.entities import (
     Service,
 )
 from aibom.models.evidence import Evidence
+from aibom.models.model_facts import is_commit, model_reference
 from aibom.models.signals import RiskSignal
+from aibom.redaction import safe_endpoint
 from aibom.tools import link_tools
 
 # Text files worth reading line-by-line.
@@ -132,6 +141,7 @@ _RE_STRING = re.compile(r"""['"]([^'"]+)['"]""")
 _RE_PIPELINE_MODEL = re.compile(r"""model\s*=\s*['"]([A-Za-z0-9._\-/]+/[A-Za-z0-9._\-]+)['"]""")
 _RE_HF_URL = re.compile(r"""huggingface\.co/([A-Za-z0-9][\w\-.]*/[\w\-.]+)""")
 _RE_REPO_ID = re.compile(r"""repo_id\s*=\s*['"]([^'"]+)['"]""")
+_RE_REVISION_ARG = re.compile(r"""\brevision\s*=\s*(?!None\b|['"=])""")
 _RE_REVISION = re.compile(r"""revision\s*=\s*['"]([^'"]+)['"]""")
 _RE_LOAD_DATASET = re.compile(r"""load_dataset\(\s*['"]([^'"]+)['"]""")
 _RE_LLM_MODEL = re.compile(r"""['"]((?:gpt-|o1|o3|o4|chatgpt-|claude-)[A-Za-z0-9._\-]+)['"]""")
@@ -235,6 +245,9 @@ _PROVIDER_IMPORTS = {
     "cohere": ("cohere", "https://api.cohere.ai"),
     "mistralai": ("mistral", "https://api.mistral.ai"),
 }
+_RE_PROVIDER_IMPORT = re.compile(
+    rf"\s*(?:import|from)\s+({'|'.join(re.escape(key) for key in _PROVIDER_IMPORTS)})\b"
+)
 
 
 def _looks_like_hf_repo(name: str) -> bool:
@@ -301,6 +314,13 @@ def _model_provider(name: str) -> str:
     return "huggingface"
 
 
+def _parse_failure(error: Exception) -> IncompleteReason:
+    # A NUL byte is a ValueError before Python 3.12 and a SyntaxError after.
+    if isinstance(error, RecursionError):
+        return IncompleteReason.TOO_COMPLEX
+    return IncompleteReason.SYNTAX_ERROR
+
+
 class RepoCollector(Collector):
     """Scan a repository/local directory for AI supply-chain components."""
 
@@ -312,6 +332,7 @@ class RepoCollector(Collector):
         *,
         disabled_detectors: set[str] | None = None,
         detector_registry: DetectorRegistry | None = None,
+        cache: ScanCache | None = None,
     ) -> None:
         self.root = Path(root).resolve()
         if not self.root.exists():
@@ -320,6 +341,13 @@ class RepoCollector(Collector):
         self.detectors = detector_registry or default_registry(disabled=self.disabled_detectors)
         self.project: ProjectIndex | None = None
         self._parsed: dict[Path, PythonModule | JsModule | Exception] = {}
+        self._plan: ScanPlan | None = None
+        if cache is not None:
+            if detector_registry is not None:
+                raise ValueError("a cache cannot tell when a detector from elsewhere changes")
+            # The ids say which detectors run; their code is part of every key.
+            settings = [*self.detectors.detector_ids, "-", *sorted(self.disabled_detectors)]
+            self._plan = ScanPlan(cache, settings)
 
     # -- public API ------------------------------------------------------------
 
@@ -333,14 +361,21 @@ class RepoCollector(Collector):
             if detector_id not in inventory.stats.detectors_run:
                 inventory.stats.detectors_run.append(detector_id)
         files = self._iter_files()
-        self._index_project(files)
+        if self._plan is None:
+            self._index_project(files)
+        else:
+            self._index_changed(files, self._plan)
+            inventory.stats.cache = CacheUse()
         for path in files:
             rel = self._rel(path)
+            inventory.stats.source_files.append(rel)
             suffix = path.suffix.lower()
             if suffix in _WEIGHT_SUFFIXES:
                 self._detect_weight_file(inventory, path, rel)
             if self._is_text_file(path):
                 self._scan_text_file(inventory, path, rel)
+        if self._plan is not None:
+            self._plan.cache.save()
         # Bindings and steerability span files, so tools are graded last.
         link_tools(inventory)
 
@@ -365,13 +400,47 @@ class RepoCollector(Collector):
         """
         self.project = ProjectIndex()
         self._parsed = {}
+        self.project.load_tsconfig(self._tsconfig())
+        for path, text in self._structured_sources(files):
+            self._index(path, self._parsed_module(path, text, self._rel(path)))
+
+    def _index_changed(self, files: list[Path], plan: ScanPlan) -> None:
+        """The same with a cache: parse only what a missing result depends on."""
+        self.project = ProjectIndex()
+        self._parsed = {}
+        tsconfig = self._tsconfig()
+        self.project.load_tsconfig(tsconfig)
+        sources: list[SourceFile] = []
+        for path, text in self._structured_sources(files):
+            rel, digest = self._rel(path), _sha(text)
+            imports = plan.load_imports(rel, digest)
+            if imports is None:
+                module = self._parsed[path] = self._parsed_module(path, text, rel)
+                imports = imports_of(module)
+                plan.store_imports(rel, digest, imports)
+            if imports.parsed:
+                python = path.suffix.lower() == ".py"
+                sources.append(SourceFile(path, rel, digest, python, imports))
+            self.project.js_uses_ai |= imports_ai(imports.packages)
+        plan.group(sources, self.project, tsconfig)
+        for source in plan.needed:
+            if source.path not in self._parsed:
+                text = source.path.read_text(encoding="utf-8", errors="replace")
+                self._parsed[source.path] = self._parsed_module(source.path, text, source.relative)
+            self._index(source.path, self._parsed[source.path])
+
+    def _tsconfig(self) -> str:
         base = self.root if self.root.is_dir() else self.root.parent
         for name in ("tsconfig.json", "jsconfig.json"):
             config = base / name
             if config.is_file():
                 with contextlib.suppress(OSError, UnicodeDecodeError):
-                    self.project.load_tsconfig(config.read_text(encoding="utf-8"))
+                    return config.read_text(encoding="utf-8")
                 break
+        return ""
+
+    def _structured_sources(self, files: list[Path]) -> Iterator[tuple[Path, str]]:
+        """Each file that has a parser, with its text."""
         for path in files:
             suffix = path.suffix.lower()
             if suffix != ".py" and suffix not in _JS_SUFFIXES:
@@ -379,21 +448,17 @@ class RepoCollector(Collector):
             try:
                 if path.stat().st_size > _MAX_FILE_BYTES:
                     continue
-                text = path.read_text(encoding="utf-8", errors="replace")
+                yield path, path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            rel = self._rel(path)
-            try:
-                if suffix == ".py":
-                    python = parse_python(text, rel)
-                    self.project.add_python(python)
-                    self._parsed[path] = python
-                else:
-                    javascript = parse_javascript(text, rel)
-                    self.project.add_javascript(javascript)
-                    self._parsed[path] = javascript
-            except (SyntaxError, ValueError, RecursionError) as exc:
-                self._parsed[path] = exc
+
+    def _index(self, path: Path, module: PythonModule | JsModule | Exception) -> None:
+        assert self.project is not None
+        self._parsed[path] = module
+        if isinstance(module, PythonModule):
+            self.project.add_python(module)
+        elif isinstance(module, JsModule):
+            self.project.add_javascript(module)
 
     def _parsed_module(
         self, path: Path, text: str, rel: str
@@ -442,22 +507,22 @@ class RepoCollector(Collector):
             detector_id="generic.weight-file",
             kind="file",
         )
-        inventory.add_entity(
-            Model(
-                name=rel,
-                provider="local",
-                formats=[fmt],
-                source_evidence=[ev],
-                detector_ids=["generic.weight-file"],
-                usage=UsageState(declared=True),
-                confidence_factors=ConfidenceFactors(
-                    syntax_confidence=_WEIGHT_SUFFIXES[suffix],
-                    value_resolution_confidence=1.0,
-                ),
-                source_contexts=[classify_source_context(rel)],
-                value_resolution=ValueResolution.RESOLVED,
-            )
+        model = Model(
+            name=rel,
+            provider="local",
+            formats=[fmt],
+            source_evidence=[ev],
+            detector_ids=["generic.weight-file"],
+            usage=UsageState(declared=True),
+            confidence_factors=ConfidenceFactors(
+                syntax_confidence=_WEIGHT_SUFFIXES[suffix],
+                value_resolution_confidence=1.0,
+            ),
+            source_contexts=[classify_source_context(rel)],
+            value_resolution=ValueResolution.RESOLVED,
         )
+        describe_weight_file(model, path)
+        inventory.add_entity(model)
 
     # -- text scanner ----------------------------------------------------------
 
@@ -466,113 +531,136 @@ class RepoCollector(Collector):
             size = path.stat().st_size
             if size > _MAX_FILE_BYTES:
                 inventory.stats.skipped_files.append(rel)
+                inventory.stats.incomplete_reasons[rel] = IncompleteReason.FILE_TOO_LARGE
                 return
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             inventory.stats.skipped_files.append(rel)
+            inventory.stats.incomplete_reasons[rel] = IncompleteReason.UNREADABLE
             return
         inventory.stats.files_scanned += 1
         inventory.stats.files_read.append(rel)
         inventory.stats.bytes_scanned += size
 
-        # Notebooks are JSON with the code escaped; unescape quotes so the
-        # detectors see the code as written (line numbers are unaffected).
-        if path.suffix.lower() == ".ipynb":
-            text = text.replace('\\"', '"')
+        digest = _sha(text)
+        plan = self._plan
+        flow = plan.flows.pop(rel, None) if plan is not None else None
+        name = (
+            plan.text_key(rel, digest, self._is_prompt_template(path)) if plan is not None else None
+        )
+        own = plan.load(name) if plan is not None else None
+        if inventory.stats.cache is not None:
+            structured = plan is not None and rel in plan.flow_keys
+            if own is not None and (flow is not None or not structured):
+                inventory.stats.cache.files_reused += 1
+            else:
+                inventory.stats.cache.files_analyzed += 1
+        if flow is None:
+            flow = self._structured_result(path, text, rel)
+            if plan is not None and rel in plan.flow_keys:
+                plan.store(plan.flow_keys[rel], flow)
+        if own is None:
+            own = self._text_result(path, text, rel)
+            if plan is not None:
+                plan.store(name, own)
+        self._merge(inventory, flow, own, rel)
 
-        legacy_text = text
-        structured_python = False
-        is_prompt_template = self._is_prompt_template(path)
-        documentation_only = path.suffix.lower() in {".md", ".rst"} and not is_prompt_template
+    def _merge(
+        self, inventory: Inventory, flow: FileResult, own: FileResult, rel: str
+    ) -> None:
+        if own.parse_error is not None:
+            inventory.stats.parse_errors.append(own.parse_error)
+        if own.incomplete is not None:
+            inventory.stats.unparsed_files.append(rel)
+            inventory.stats.incomplete_reasons[rel] = own.incomplete
         # per-file buckets used to draw intra-file relationship edges
         buckets: dict[type[Entity], list[str]] = defaultdict(list)
+        found: dict[str, Entity] = {}
+        for entity in (*flow.entities, *own.entities):
+            canonical = inventory.add_entity(entity)
+            entity_id = canonical.id
+            found[entity_id] = canonical
+            buckets[type(canonical)].append(entity_id)
+        for signal in own.signals:
+            inventory.add_signal(signal)
+        self._link_intra_file(inventory, found, buckets, rel)
 
-        project = self.project
-        if path.suffix.lower() == ".py":
-            python = self._parsed_module(path, text, rel)
-            if isinstance(python, Exception):
-                line = getattr(python, "lineno", None)
-                location = f"{rel}:{line}" if line else rel
-                inventory.stats.parse_errors.append(f"{location}: {python}")
-                inventory.stats.unparsed_files.append(rel)
-            elif isinstance(python, PythonModule):
-                structured_python = True
-                context = ScanContext(
-                    root=self.root,
-                    path=path,
-                    relative_path=rel,
-                    text=text,
-                    source_context=classify_source_context(rel),
-                    python=python,
-                    project=project,
-                )
-                for detection in self.detectors.detect(context):
-                    canonical = inventory.add_entity(detection.entity)
-                    buckets[type(canonical)].append(canonical.id)
-                if "python.security-signals.ast" not in self.disabled_detectors:
-                    self._scan_python_signals(inventory, python, rel)
-                legacy_text = python.sanitized_source()
+    def _structured_result(self, path: Path, text: str, rel: str) -> FileResult:
+        """What the detectors find that may follow a value into other files."""
+        suffix = path.suffix.lower()
+        if suffix != ".py" and suffix not in _JS_SUFFIXES:
+            return FileResult()
+        module = self._parsed_module(path, text, rel)
+        if isinstance(module, Exception):
+            return FileResult()
+        context = ScanContext(
+            root=self.root,
+            path=path,
+            relative_path=rel,
+            text=text,
+            source_context=classify_source_context(rel),
+            python=module if isinstance(module, PythonModule) else None,
+            javascript=module if isinstance(module, JsModule) else None,
+            project=self.project,
+        )
+        return FileResult(entities=[d.entity for d in self.detectors.detect(context)])
 
-        elif path.suffix.lower() in _JS_SUFFIXES:
+    def _text_result(self, path: Path, text: str, rel: str) -> FileResult:
+        """What can be told from this file alone."""
+        result = FileResult()
+        suffix = path.suffix.lower()
+        # Notebooks are JSON with the code escaped; unescape quotes so the
+        # detectors see the code as written (line numbers are unaffected).
+        legacy_text = text.replace('\\"', '"') if suffix == ".ipynb" else text
+        is_prompt_template = self._is_prompt_template(path)
+        documentation_only = suffix in {".md", ".rst"} and not is_prompt_template
+        structured_python = False
+        if suffix == ".py" or suffix in _JS_SUFFIXES:
             # The JS/TS parser is tolerant by design, so a malformed file
             # degrades to the regex pass instead of failing the scan.
-            javascript = self._parsed_module(path, text, rel)
-            if isinstance(javascript, Exception):
-                inventory.stats.parse_errors.append(f"{rel}: {javascript}")
-                inventory.stats.unparsed_files.append(rel)
-            elif isinstance(javascript, JsModule):
-                context = ScanContext(
-                    root=self.root,
-                    path=path,
-                    relative_path=rel,
-                    text=text,
-                    source_context=classify_source_context(rel),
-                    javascript=javascript,
-                    project=project,
-                )
-                for detection in self.detectors.detect(context):
-                    canonical = inventory.add_entity(detection.entity)
-                    buckets[type(canonical)].append(canonical.id)
-
+            module = self._parsed_module(path, text, rel)
+            if isinstance(module, Exception):
+                line = getattr(module, "lineno", None) if suffix == ".py" else None
+                result.parse_error = f"{f'{rel}:{line}' if line else rel}: {module}"
+                result.incomplete = _parse_failure(module)
+            elif isinstance(module, PythonModule):
+                structured_python = True
+                if "python.security-signals.ast" not in self.disabled_detectors:
+                    self._scan_python_signals(result, module, rel)
+                legacy_text = module.sanitized_source()
         lines = legacy_text.splitlines()
 
         # Whole-file prompt template? (prompts/ dir or template-ish extension)
         if is_prompt_template and "legacy.regex" not in self.disabled_detectors:
-            ent = self._make_template_prompt(text, rel)
-            self._annotate_legacy(ent, rel)
-            buckets[Prompt].append(inventory.add_entity(ent).id)
+            result.entities.append(self._make_template_prompt(text, rel))
 
         if "legacy.regex" not in self.disabled_detectors and not documentation_only:
             # Structured Python detectors own model calls when parsing succeeds.
             # Regex remains a fallback for invalid Python and non-Python text.
             if not structured_python:
-                for entity in self._scan_calls(legacy_text, lines, rel):
-                    self._annotate_legacy(entity, rel)
-                    canonical = inventory.add_entity(entity)
-                    buckets[type(canonical)].append(canonical.id)
-
+                result.entities.extend(self._scan_calls(legacy_text, lines, rel))
             for lineno, line in enumerate(lines, start=1):
-                for entity in self._scan_line(
-                    line,
-                    lineno,
-                    rel,
-                    detect_models=not structured_python,
-                    detect_base_urls=not structured_python,
-                ):
-                    self._annotate_legacy(entity, rel)
-                    canonical = inventory.add_entity(entity)
-                    buckets[type(canonical)].append(canonical.id)
+                result.entities.extend(
+                    self._scan_line(
+                        line,
+                        lineno,
+                        rel,
+                        detect_models=not structured_python,
+                        detect_base_urls=not structured_python,
+                    )
+                )
                 if not structured_python:
-                    self._scan_signals(inventory, line, lineno, rel)
+                    self._scan_signals(result, line, lineno, rel)
+        for entity in result.entities:
+            self._annotate_legacy(entity, rel)
+        return result
 
-        self._link_intra_file(inventory, buckets, rel)
-
-    def _scan_signals(self, inventory: Inventory, line: str, lineno: int, rel: str) -> None:
+    def _scan_signals(self, result: FileResult, line: str, lineno: int, rel: str) -> None:
         """Detect non-entity risk signals (trust_remote_code, hardcoded secrets)."""
 
         def signal(kind: str, pattern: str, conf: float, detail: str | None = None) -> None:
-            safe_snippet = _redact_secret_literals(line)
-            inventory.add_signal(
+            safe_snippet = line
+            result.add_signal(
                 RiskSignal(
                     kind=kind,
                     detail=detail,
@@ -602,7 +690,7 @@ class RepoCollector(Collector):
 
     def _scan_python_signals(
         self,
-        inventory: Inventory,
+        result: FileResult,
         module: PythonModule,
         rel: str,
     ) -> None:
@@ -612,7 +700,7 @@ class RepoCollector(Collector):
         def check(name: str, value: ast.AST | None, *, key: bool = False) -> None:
             if value is None or id(value) in reported:
                 return
-            if self._add_secret_signal(inventory, rel, value, name, key=key):
+            if self._add_secret_signal(result, rel, value, name, key=key):
                 reported.add(id(value))
 
         for node in ast.walk(module.tree):
@@ -624,7 +712,7 @@ class RepoCollector(Collector):
                         and keyword.value.value is True
                     ):
                         self._add_python_signal(
-                            inventory,
+                            result,
                             rel,
                             keyword.value,
                             "trust_remote_code",
@@ -651,7 +739,7 @@ class RepoCollector(Collector):
                 check("", node)
 
     def _add_secret_signal(
-        self, inventory: Inventory, rel: str, node: ast.AST, name: str, *, key: bool
+        self, result: FileResult, rel: str, node: ast.AST, name: str, *, key: bool
     ) -> bool:
         if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
             return False
@@ -659,7 +747,7 @@ class RepoCollector(Collector):
         if not provider_key and not is_secret_literal(name, node.value, key=key):
             return False
         self._add_python_signal(
-            inventory,
+            result,
             rel,
             node,
             "hardcoded_secret",
@@ -672,7 +760,7 @@ class RepoCollector(Collector):
 
     @staticmethod
     def _add_python_signal(
-        inventory: Inventory,
+        result: FileResult,
         rel: str,
         node: ast.AST,
         kind: str,
@@ -682,7 +770,7 @@ class RepoCollector(Collector):
         detail: str | None = None,
     ) -> None:
         line = getattr(node, "lineno", 1)
-        inventory.add_signal(
+        result.add_signal(
             RiskSignal(
                 kind=kind,
                 detail=detail,
@@ -719,7 +807,7 @@ class RepoCollector(Collector):
                 file=rel,
                 line_start=lineno,
                 line_end=lineno,
-                snippet=_redact_secret_literals(snippet).strip()[:200],
+                snippet=snippet.strip()[:200],
                 matched_pattern=pattern,
                 confidence=conf,
                 detector_id="legacy.regex",
@@ -728,6 +816,7 @@ class RepoCollector(Collector):
 
         revision_match = _RE_REVISION.search(line)
         revision = revision_match.group(1) if revision_match else None
+        revision_unresolved = revision is None and _RE_REVISION_ARG.search(line) is not None
 
         # models — repo_id / pipeline(model=) / HF url (from_pretrained is multiline)
         model_patterns = (
@@ -748,7 +837,17 @@ class RepoCollector(Collector):
                         name=name,
                         provider=_model_provider(name),
                         revision=revision,
-                        revision_pinned=revision is not None,
+                        revision_pinned=is_commit(revision),
+                        references=[
+                            model_reference(
+                                rel,
+                                lineno,
+                                name,
+                                _model_provider(name),
+                                revision=revision,
+                                revision_unresolved=revision_unresolved,
+                            )
+                        ],
                         source_evidence=[ev(pat, line, conf)],
                     )
                 )
@@ -801,8 +900,9 @@ class RepoCollector(Collector):
             )
 
         # services — provider SDK imports, explicit base_url, MCP
+        provider_import = _RE_PROVIDER_IMPORT.match(line)
         for key, (svc_name, endpoint) in _PROVIDER_IMPORTS.items():
-            if re.search(rf"""^\s*(?:import|from)\s+{re.escape(key)}\b""", line):
+            if provider_import is not None and provider_import.group(1) == key:
                 found.append(
                     Service(
                         name=svc_name,
@@ -812,7 +912,7 @@ class RepoCollector(Collector):
                     )
                 )
         for m in _RE_BASE_URL.finditer(line if detect_base_urls else ""):
-            sanitized_endpoint = _sanitize_endpoint(m.group(1))
+            sanitized_endpoint = safe_endpoint(m.group(1))
             if sanitized_endpoint is None:
                 continue
             found.append(
@@ -887,13 +987,25 @@ class RepoCollector(Collector):
                     name=name,
                     provider=_model_provider(name),
                     revision=revision,
-                    revision_pinned=revision is not None,
+                    revision_pinned=is_commit(revision),
+                    references=[
+                        model_reference(
+                            rel,
+                            lineno,
+                            name,
+                            _model_provider(name),
+                            revision=revision,
+                            revision_unresolved=(
+                                revision is None and _RE_REVISION_ARG.search(args) is not None
+                            ),
+                        )
+                    ],
                     source_evidence=[
                         Evidence(
                             file=rel,
                             line_start=lineno,
                             line_end=lineno,
-                            snippet=_redact_secret_literals(snippet[:200]),
+                            snippet=snippet[:200],
                             matched_pattern="from_pretrained",
                             confidence=0.95,
                             detector_id="legacy.regex",
@@ -962,17 +1074,28 @@ class RepoCollector(Collector):
 
     @staticmethod
     def _link_intra_file(
-        inventory: Inventory, buckets: dict[type[Entity], list[str]], rel: str
+        inventory: Inventory,
+        entities: dict[str, Entity],
+        buckets: dict[type[Entity], list[str]],
+        rel: str,
     ) -> None:
-        """Link co-located entities using detector metadata and file scope."""
-        entities = {entity.id: entity for entity in inventory.entities}
+        """Link the entities of one file using detector metadata and file scope."""
         for prompt_id in dict.fromkeys(buckets.get(Prompt, [])):
             prompt = entities.get(prompt_id)
             if not isinstance(prompt, Prompt) or not prompt.model_refs:
                 continue
-            for model_id in dict.fromkeys(buckets.get(Model, [])):
-                model = entities.get(model_id)
-                if not isinstance(model, Model) or model.name not in prompt.model_refs:
+            named = [
+                model
+                for model_id in dict.fromkeys(buckets.get(Model, []))
+                if isinstance(model := entities.get(model_id), Model)
+                and model.name in prompt.model_refs
+            ]
+            names = Counter(model.name for model in named)
+            for model in named:
+                # Two providers' models share the name: only the sink's own counts.
+                if names[model.name] > 1 and not (prompt.sink_kind or "").startswith(
+                    f"{model.provider}."
+                ):
                     continue
                 inventory.add_relationship(
                     Relationship(
@@ -1044,28 +1167,3 @@ def _sha(text: str) -> str:
     be a complete digest a consumer can recompute — never a truncation.
     """
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _redact_secret_literals(text: str) -> str:
-    """Remove likely credential values before evidence leaves the scanner."""
-    redacted = redact(text)
-
-    def sanitize_url(match: re.Match[str]) -> str:
-        return _sanitize_endpoint(match.group(0)) or "<redacted-url>"
-
-    return _RE_URL.sub(sanitize_url, redacted)
-
-
-def _sanitize_endpoint(value: str) -> str | None:
-    """Keep endpoint identity while dropping credentials, query, and fragment."""
-    parsed = urlsplit(value)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        return None
-    host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
-    try:
-        port = parsed.port
-    except ValueError:
-        return None
-    if port is not None:
-        host = f"{host}:{port}"
-    return urlunsplit((parsed.scheme, host, parsed.path, "", ""))

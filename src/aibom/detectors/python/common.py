@@ -5,12 +5,11 @@ from __future__ import annotations
 import ast
 import re
 from dataclasses import dataclass
-from urllib.parse import urlsplit, urlunsplit
 
+from aibom.credentials import PROVIDER_KEY
 from aibom.detectors.base import ScanContext
 from aibom.detectors.python.parser import PythonModule
 from aibom.detectors.python.value_resolver import ResolvedValue, ValueResolver
-from aibom.detectors.secrets import PROVIDER_KEY, redact
 from aibom.models.analysis import (
     ConfidenceFactors,
     Reachability,
@@ -19,6 +18,7 @@ from aibom.models.analysis import (
 )
 from aibom.models.entities import Dataset, Model, Service
 from aibom.models.evidence import Evidence
+from aibom.models.model_facts import is_commit, model_reference
 
 _SENSITIVE_VALUE = re.compile(
     r"(?i)(?:^sk-(?:ant-)?[A-Za-z0-9_-]{12,}$|password|api[_-]?key|secret|bearer\s+)"
@@ -50,7 +50,7 @@ def evidence(
         line_end=line_end,
         column_start=column_start,
         column_end=raw_end,
-        snippet=_redact_evidence_snippet(module.source_segment(node)),
+        snippet=module.source_segment(node),
         matched_pattern=pattern,
         confidence=confidence,
         detector_id=detector_id,
@@ -105,7 +105,8 @@ def model_entity(
     detector_id: str,
     provider: str,
     pattern: str,
-    revision: str | None = None,
+    revision: RequestedRevision | None = None,
+    deployment_id: str | None = None,
 ) -> Model:
     module = require_python(context)
     resolved = argument.value
@@ -155,11 +156,25 @@ def model_entity(
             and step.line is not None
             and step.line != model_evidence.line_start
         )
+    if deployment_id is not None and _looks_sensitive(deployment_id):
+        deployment_id = None
+    requested = revision or RequestedRevision()
     return Model(
         name=name,
         provider=provider,
-        revision=revision,
-        revision_pinned=revision is not None,
+        revision=requested.value,
+        revision_pinned=is_commit(requested.value),
+        references=[
+            model_reference(
+                context.relative_path,
+                call.lineno,
+                name,
+                provider,
+                revision=requested.value,
+                revision_unresolved=requested.unresolved,
+                deployment_id=deployment_id,
+            )
+        ],
         environment_variable=resolved.environment_variable,
         source_evidence=all_evidence,
         detector_ids=[detector_id],
@@ -296,29 +311,22 @@ def root_name(node: ast.AST) -> str | None:
     return current.id if isinstance(current, ast.Name) else None
 
 
-def revision_value(call: ast.Call, resolver: ValueResolver) -> str | None:
+@dataclass(frozen=True)
+class RequestedRevision:
+    """The ``revision=`` of a call; ``unresolved`` if it has one we cannot read."""
+
+    value: str | None = None
+    unresolved: bool = False
+
+
+def revision_value(call: ast.Call, resolver: ValueResolver) -> RequestedRevision:
     expression = argument_node(call, ("revision",))
     if expression is None:
-        return None
+        return RequestedRevision()
     resolved = resolver.resolve(expression)
-    return str(resolved.value) if resolved.resolved and resolved.value is not None else None
-
-
-def safe_endpoint(value: object | None) -> str | None:
-    """Return an HTTP(S) endpoint without credentials, query, or fragment."""
-    if not isinstance(value, str):
-        return None
-    parsed = urlsplit(value)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        return None
-    host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
-    try:
-        port = parsed.port
-    except ValueError:
-        return None
-    if port is not None:
-        host = f"{host}:{port}"
-    return urlunsplit((parsed.scheme, host, parsed.path, "", ""))
+    if not resolved.resolved:
+        return RequestedRevision(unresolved=True)
+    return RequestedRevision(None if resolved.value is None else str(resolved.value))
 
 
 def require_python(context: ScanContext) -> PythonModule:
@@ -338,12 +346,3 @@ def _looks_sensitive(value: str) -> bool:
     # Long, whitespace-free opaque values are more likely credentials than
     # provider model IDs. Slashes/dots/hyphens keep normal model names visible.
     return len(stripped) >= 48 and stripped.isalnum()
-
-
-def _redact_evidence_snippet(value: str) -> str:
-    redacted = redact(value)
-
-    def sanitize_url(match: re.Match[str]) -> str:
-        return safe_endpoint(match.group(0)) or "<redacted-url>"
-
-    return _URL.sub(sanitize_url, redacted)

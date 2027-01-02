@@ -1,0 +1,38 @@
+{
+  "id": "ts-added-system-cross-file",
+  "language": "typescript",
+  "situation": "added",
+  "notes": [],
+  "agents": {
+    "support": {
+      "baseline": {
+        "file": "lib/agent.ts",
+        "text": "await generateText({"
+      },
+      "candidate": {
+        "file": "lib/agent.ts",
+        "text": "await generateText({"
+      }
+    }
+  },
+  "baseline": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "instruction",
+        "agent": "support",
+        "tool": "runCommand",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

@@ -1,0 +1,40 @@
+{
+  "id": "py-added-web-content",
+  "language": "python",
+  "situation": "added",
+  "notes": [
+    "The page is chosen by the model and its text comes back to it. A GET request is not an operation of its own."
+  ],
+  "agents": {
+    "nightly": {
+      "baseline": {
+        "file": "app.py",
+        "text": "Agent("
+      },
+      "candidate": {
+        "file": "app.py",
+        "text": "Agent("
+      }
+    }
+  },
+  "baseline": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [
+      {
+        "source": "web_content",
+        "region": "external_content",
+        "agent": "nightly",
+        "tool": "run_command",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

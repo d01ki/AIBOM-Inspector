@@ -1,0 +1,40 @@
+{
+  "id": "ts-added-openai-agents-express",
+  "language": "typescript",
+  "situation": "added",
+  "notes": [
+    "The tool is named by its name property, which is what the model sees."
+  ],
+  "agents": {
+    "assist": {
+      "baseline": {
+        "file": "server.ts",
+        "text": "new Agent({"
+      },
+      "candidate": {
+        "file": "server.ts",
+        "text": "new Agent({"
+      }
+    }
+  },
+  "baseline": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "instruction",
+        "agent": "assist",
+        "tool": "run_command",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

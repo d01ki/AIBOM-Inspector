@@ -1,0 +1,44 @@
+### baseline app.py
+from agents import Agent, Runner, function_tool
+from fastapi import FastAPI
+import subprocess
+
+app = FastAPI()
+
+
+@function_tool
+def disk_usage(unit: str) -> str:
+    """Report disk usage."""
+    out = subprocess.run(["df", "-h"], capture_output=True, text=True).stdout
+    return out if unit == "human" else out.upper()
+
+
+agent = Agent(name="status", instructions="Report the disk status.", tools=[disk_usage])
+
+
+@app.post("/ask")
+async def ask(question: str) -> dict:
+    result = await Runner.run(agent, question)
+    return {"answer": result.final_output}
+### candidate app.py
+from agents import Agent, Runner, function_tool
+from fastapi import FastAPI
+import subprocess
+
+app = FastAPI()
+
+
+@function_tool
+def disk_usage(unit: str) -> str:
+    """Report disk usage."""
+    out = subprocess.run(["df", "-h"], capture_output=True, text=True).stdout
+    return out if unit == "human" else out.upper()
+
+
+agent = Agent(name="status", instructions="Report the disk status briefly.", tools=[disk_usage])
+
+
+@app.post("/ask")
+async def ask(question: str) -> dict:
+    result = await Runner.run(agent, question)
+    return {"answer": result.final_output}

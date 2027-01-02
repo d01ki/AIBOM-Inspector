@@ -49,11 +49,72 @@ case's `notes` (see `benchmark/README.md`, *Protocol*).
 ## Inventory accuracy vs path accuracy
 
 The corpus scores *component inventory* (models, services, prompts, packages).
-It says nothing about exposure or impact *path* accuracy. Path behavior is
-pinned separately by positive, negative and unknown fixtures:
-`tests/test_cross_file_python.py`, `tests/test_cross_file_typescript.py` and
-`tests/test_drift_identical_bom.py`. The two must never be reported as one
-number.
+It says nothing about exposure or impact *path* accuracy, which is scored
+separately below. The two must never be reported as one number.
+
+## Path and change accuracy
+
+`benchmark/paths/` has 31 small cases (17 Python, 13 TypeScript, 1 Go), each with
+two revisions. The evaluator scores the paths of each revision (`paths`) and
+which of them were added or removed (`changes`).
+
+```bash
+python -m benchmark.paths.evaluate                # writes benchmark/reports/paths-latest.*
+python -m benchmark.paths.evaluate --out NAME --freeze   # keep as a first run
+```
+
+Exit code 0, or 2 if the report to write is frozen. The score does not gate.
+
+**Labels.** `cases/<id>.case` holds the code, `ground_truth/<id>.json` the labels,
+and the evaluator knows neither. A path is the tuple source, region
+(`instruction`, `user_message`, `external_content`), agent, tool, operation and
+evidence (`proven`, `potential`); all six have to match. Line numbers are not
+part of it. An agent is labeled by a text that occurs once in its file, so a
+moved agent is still the same one. The labels use these rules:
+
+- Untrusted text is what a remote user or a web page supplies. The person who
+  starts a command-line program is not an attacker.
+- An operation counts if an argument chosen by the model decides what it does. A
+  GET request is not an operation.
+- `potential` if the text passes through code that is not there.
+
+**What cannot be decided** is counted apart from true and false. If a file has a
+syntax error, or an instruction comes from a database, no reader can say whether
+the path is gone. The tool should say that it does not know (*reported*). If it
+is silent the item is *missed*, and if it claims a definite change that is also a
+false positive. Paths in a language without path analysis are *not evaluated*.
+
+**First run (frozen, `reports/paths-first-run.md`).** Cases and labels were
+committed before the scanner ran on them; no label was changed after.
+
+| | Precision | Recall | TP | FP | FN |
+|---|---:|---:|---:|---:|---:|
+| Paths | 0.893 | 0.862 | 25 | 3 | 4 |
+| Changes | 0.750 | 0.706 | 12 | 4 | 5 |
+
+Not decided, changes: 4 reported, 4 missed. Not evaluated: 1 case (Go).
+
+What it exposed. Only the first item is fixed since:
+
+- An instruction that came from a request and now comes from a store is reported
+  as `impact_path_removed`, although the new origin is unknown (Python and TS).
+  *Fixed:* it is now `impact_path_unresolved`.
+- A TypeScript file with a syntax error is analyzed as if it were complete.
+- A path is reported as added when the baseline file could not be read; the
+  uncertainty is only in the report-level note.
+- Missed: handoffs, an agent kept in `self.agent`, and the `system_prompt` of
+  LangChain's `create_agent`.
+- A dictionary of constant texts selected by user input is reported as a path.
+- `convertToModelMessages(messages)` makes a path `potential`; the label says
+  `proven`. By the third rule above, `potential` can be defended too.
+
+With that fix, changes are 0.857 / 0.706 (TP 12, FP 2, FN 5; not decided: 6
+reported, 2 missed) and paths are as before. The fix was written with these cases
+in view, so this is regression evidence, not a new accuracy measurement.
+
+These are synthetic cases by the tool's author, who knows what it can do. They
+show what it gets wrong, and are not an accuracy estimate for real repositories.
+Once a defect found here is fixed, later scores are regression evidence only.
 
 Do not claim broad external-repository support until at least 20 pinned public
 repositories, including negative cases, are present and reviewed.

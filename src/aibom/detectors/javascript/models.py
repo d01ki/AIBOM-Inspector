@@ -38,7 +38,7 @@ from aibom.detectors.javascript.nodes import (
     VarDecl,
 )
 from aibom.detectors.javascript.parser import JsModule
-from aibom.detectors.project import ProjectIndex
+from aibom.detectors.project import ProjectIndex, imports_ai
 from aibom.detectors.result import Detection
 from aibom.models.analysis import (
     ConfidenceFactors,
@@ -95,8 +95,6 @@ _MODEL_VENDORS = frozenset(
 )
 _MODEL_ID = re.compile(r"^(?P<vendor>[a-z0-9][a-z0-9-]*)/(?P<model>[A-Za-z0-9][\w.:\-]{0,79})$")
 _MODEL_KEYS = frozenset({"id", "model", "modelId", "model_id"})
-_AI_MODULES = frozenset({"ai", "openai", "langchain", "@anthropic-ai/sdk"})
-_AI_MODULE_PREFIXES = ("@ai-sdk/", "@openai/", "@anthropic-ai/", "@langchain/", "@openrouter/")
 
 
 def gateway_model_id(value: object) -> str | None:
@@ -298,12 +296,7 @@ def _is_gateway_call(module: JsModule, call: CallExpr) -> bool:
 
 def _project_uses_ai(project: ProjectIndex | None, module: JsModule) -> bool:
     """A catalog only counts in a codebase that imports an AI SDK somewhere."""
-    modules = project.javascript.values() if project is not None else [module]
-    return any(
-        source in _AI_MODULES or source.startswith(_AI_MODULE_PREFIXES)
-        for item in modules
-        for source in item.imports
-    )
+    return project.js_uses_ai if project is not None else imports_ai(module.imports)
 
 
 def _catalog_literals(module: JsModule) -> Iterable[tuple[Literal, str]]:

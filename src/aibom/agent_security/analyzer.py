@@ -75,6 +75,7 @@ from aibom.detectors.python.value_resolver import ValueResolver
 from aibom.inventory import Inventory
 from aibom.models.analysis import SourceContext
 from aibom.models.entities import Prompt, Tool
+from aibom.redaction import target_label
 
 
 @dataclass
@@ -118,7 +119,7 @@ def analyze(
     collector = RepoCollector(root)
     project = collector.index_project()
     report = AgentSecurityReport(
-        target=display_target or root.name,
+        target=target_label(display_target or root),
         scope=AnalysisScope(manifest=manifest_display, registry=registry_display),
     )
     _Builder(root, project, inventory, loaded, report, approved, collector.files()).run()

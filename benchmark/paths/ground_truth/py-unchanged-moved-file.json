@@ -1,0 +1,47 @@
+{
+  "id": "py-unchanged-moved-file",
+  "language": "python",
+  "situation": "unchanged",
+  "notes": [],
+  "agents": {
+    "support": {
+      "baseline": {
+        "file": "support/agent.py",
+        "text": "Agent("
+      },
+      "candidate": {
+        "file": "support/desk.py",
+        "text": "Agent("
+      }
+    }
+  },
+  "baseline": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "instruction",
+        "agent": "support",
+        "tool": "run_command",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "instruction",
+        "agent": "support",
+        "tool": "run_command",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

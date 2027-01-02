@@ -10,7 +10,13 @@ from __future__ import annotations
 
 from aibom.detectors.python.parser import classify_source_context, is_test_beside_source
 from aibom.inventory import Inventory
-from aibom.models.analysis import SourceContext
+from aibom.models.analysis import (
+    AnalysisIssue,
+    AnalysisQuality,
+    AnalysisStatus,
+    IncompleteReason,
+    SourceContext,
+)
 from aibom.models.entities import Entity, EntityType, Package
 from aibom.models.signals import RiskSignal
 
@@ -27,20 +33,45 @@ def entity_in_production_scope(entity: Entity) -> bool:
 _ANALYZED_SUFFIXES = (".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
 
 
-def unanalyzed_code(inventory: Inventory) -> list[str]:
-    """Production Python and JS/TS files in which no path was looked for.
-
-    A clean result says nothing about these files.  Generated bundles and
-    large data files are left out: they are not where a fix would be made.
-    """
-    stats = inventory.stats
-    return sorted(
-        file
-        for file in {*stats.unparsed_files, *stats.skipped_files}
-        if file.lower().endswith(_ANALYZED_SUFFIXES)
-        and not file.lower().endswith((".min.js", ".d.ts"))
+def in_path_analysis_scope(file: str) -> bool:
+    """Production code somebody edits; generated bundles are not where a fix is made."""
+    return (
+        not file.lower().endswith((".min.js", ".d.ts"))
         and classify_source_context(file) is SourceContext.PRODUCTION
     )
+
+
+def analysis_quality(inventory: Inventory) -> AnalysisQuality:
+    """Which production Python and JS/TS files no path was looked for in, and why.
+
+    The one judgment behind ``--fail-on-incomplete`` for both ``scan`` and
+    ``diff``.  A clean result says nothing about these files.  Generated
+    bundles and large data files are left out: they are not where a fix would
+    be made.  A value that could not be resolved in a file that was analyzed
+    is ``unknown``, not incomplete.
+    """
+    stats = inventory.stats
+    files = sorted(
+        file
+        for file in {*stats.unparsed_files, *stats.skipped_files}
+        if file.lower().endswith(_ANALYZED_SUFFIXES) and in_path_analysis_scope(file)
+    )
+    return AnalysisQuality(
+        status=AnalysisStatus.INCOMPLETE if files else AnalysisStatus.COMPLETE,
+        incomplete_files=len(files),
+        issues=[
+            AnalysisIssue(
+                path=file,
+                reason=stats.incomplete_reasons.get(file, IncompleteReason.UNSPECIFIED),
+            )
+            for file in files
+        ],
+    )
+
+
+def unanalyzed_code(inventory: Inventory) -> list[str]:
+    """The paths in :func:`analysis_quality`, in the same order."""
+    return [issue.path for issue in analysis_quality(inventory).issues]
 
 
 def signal_in_production_scope(signal: RiskSignal) -> bool:

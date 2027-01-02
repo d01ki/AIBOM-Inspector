@@ -18,19 +18,28 @@ from pydantic import BaseModel, Field
 
 from aibom.detectors.flow import is_potential
 from aibom.exposure import ExposurePath, PromptSlot, build_exposure_paths, prompt_slots
+from aibom.identity import declared_fields, logical_keys, tool_signature
 from aibom.impact import (
     DIRECT,
     INSTRUCTION,
     ROUTE_LABELS,
+    UNKNOWN,
     ImpactPath,
     build_impact_paths,
     build_unresolved_impacts,
+    is_unresolved,
+    unresolved_impact,
 )
-from aibom.models.analysis import Reachability
-from aibom.models.entities import Agent, Entity, EntityType, Model, Package, Prompt, Service, Tool
+from aibom.models.analysis import (
+    AnalysisQuality,
+    AnalysisStatus,
+    IncompleteReason,
+    Reachability,
+)
+from aibom.models.entities import Agent, Entity, EntityType, Package, Prompt, Tool
 from aibom.models.evidence import Evidence
 from aibom.models.findings import Finding, Severity
-from aibom.policy import unanalyzed_code
+from aibom.policy import analysis_quality, unanalyzed_code
 from aibom.service import ScanResult
 
 
@@ -39,6 +48,7 @@ class DriftKind(str, Enum):
 
     EXPOSURE_ADDED = "exposure_added"
     EXPOSURE_REMOVED = "exposure_removed"
+    EXPOSURE_UNRESOLVED = "exposure_unresolved"
     IMPACT_PATH_ADDED = "impact_path_added"
     IMPACT_PATH_REMOVED = "impact_path_removed"
     IMPACT_PATH_CHANGED = "impact_path_changed"
@@ -105,6 +115,24 @@ class BomComparison(BaseModel):
     changed: list[str] = Field(default_factory=list)
 
 
+class DriftAnalysisQuality(BaseModel):
+    """How complete each side of the comparison is, independent of the changes."""
+
+    baseline: AnalysisQuality
+    candidate: AnalysisQuality
+    notes: list[str] = Field(
+        default_factory=list,
+        description="What an incomplete side leaves uncertain in this report.",
+    )
+
+    @property
+    def complete(self) -> bool:
+        return (
+            self.baseline.status is AnalysisStatus.COMPLETE
+            and self.candidate.status is AnalysisStatus.COMPLETE
+        )
+
+
 class DriftReport(BaseModel):
     """Complete deterministic comparison of two scan results."""
 
@@ -124,6 +152,10 @@ class DriftReport(BaseModel):
         "an unchanged boundary is not established for them.",
     )
     unanalyzed_files: list[str] = Field(default_factory=list)
+    analysis_quality: DriftAnalysisQuality | None = Field(
+        default=None,
+        description="Completion state of both sides; null in reports saved before it existed.",
+    )
 
 
 def compare_scan_results(baseline: ScanResult, candidate: ScanResult) -> DriftReport:
@@ -145,7 +177,9 @@ def compare_scan_results(baseline: ScanResult, candidate: ScanResult) -> DriftRe
         severity_counts[change.severity.value] += 1
         kind_counts[change.kind.value] += 1
 
-    unanalyzed = unanalyzed_code(candidate.inventory)
+    quality = _analysis_quality(baseline, candidate)
+    unanalyzed = [issue.path for issue in quality.candidate.issues]
+    _mark_unconfirmed(changes, set(unanalyzed))
     # The user message an input was moved to is part of that reduction.
     reduced = {
         change.after_id for change in changes if change.kind is DriftKind.IMPACT_PATH_REDUCED
@@ -153,6 +187,7 @@ def compare_scan_results(baseline: ScanResult, candidate: ScanResult) -> DriftRe
     return DriftReport(
         analysis_incomplete=bool(unanalyzed),
         unanalyzed_files=unanalyzed,
+        analysis_quality=quality,
         baseline_target=baseline.inventory.metadata.target,
         candidate_target=candidate.inventory.metadata.target,
         changes=changes,
@@ -185,11 +220,12 @@ def _compare_exposures(
     baseline: ScanResult,
     candidate: ScanResult,
 ) -> list[DriftChange]:
+    moves = _SinkMoves(baseline, candidate)
     before = {path.prompt_anchor: path for path in build_exposure_paths(baseline.inventory)}
     after = _pair_relocated(
         before,
         {path.prompt_anchor: path for path in build_exposure_paths(candidate.inventory)},
-        _SinkMoves(baseline, candidate),
+        moves,
     )
     changes: list[DriftChange] = []
 
@@ -219,6 +255,26 @@ def _compare_exposures(
 
     for anchor in sorted(before.keys() - after.keys()):
         path = before[anchor]
+        if (slot := moves.unresolved(anchor)) is not None:
+            changes.append(
+                _change(
+                    DriftKind.EXPOSURE_UNRESOLVED,
+                    Severity.INFO,
+                    "Prompt input can no longer be traced",
+                    f"{path.source_kind} reached {path.sink_kind} before. What fills it now "
+                    "could not be resolved statically, so this is not a confirmed fix.",
+                    entity_type=EntityType.PROMPT.value,
+                    before_id=path.prompt_id,
+                    after_id=slot.prompt.id,
+                    before_name=path.prompt_name,
+                    after_name=slot.prompt.name,
+                    before_evidence=path.source_evidence,
+                    after_evidence=slot.prompt.source_evidence,
+                    evidence_level=UNKNOWN,
+                    details=_exposure_details(path),
+                )
+            )
+            continue
         changes.append(
             _change(
                 DriftKind.EXPOSURE_REMOVED,
@@ -278,6 +334,25 @@ class _SinkMoves:
         """The agent that a baseline prompt belongs to in the candidate."""
         slot = self._after.get(anchor)
         return slot.prompt.agent_site if slot is not None else None
+
+    def unresolved(self, anchor: str) -> PromptSlot | None:
+        """The candidate prompt of a baseline one, if its input cannot be traced.
+
+        A path that is gone for this reason was not shown to be fixed.
+        """
+        same = self._after.get(anchor)
+        if same is not None:
+            return same if is_unresolved(same.prompt) else None
+        return next(
+            (
+                slot
+                for slot in self._after.values()
+                if slot.key[1:] == self._before[anchor].key[1:]
+                and is_unresolved(slot.prompt)
+                and self.possible(anchor, slot.anchor)
+            ),
+            None,
+        )
 
     def possible(self, old_anchor: str, new_anchor: str) -> bool:
         old, new = self._before.get(old_anchor), self._after.get(new_anchor)
@@ -359,18 +434,28 @@ def _compare_impacts(
         added.extend(matched[1])
         removed.extend(matched[2])
     changes: list[DriftChange] = []
+    lost_track: set[str] = set()
 
     for path in added:
         stronger = _replaced_path(path, removed, moves)
         if stronger is not None:
+            known = moves.unresolved(stronger.prompt_anchor) is None
             changes.append(
                 _reduced_change(
                     stronger,
                     path,
-                    "Untrusted input moved out of privileged instructions",
-                    f"{path.source_kind} no longer reaches the instructions of the agent with "
-                    f"{', '.join(path.tool_names)}; it is now a user message. The tools are "
-                    "still reachable, at lower severity.",
+                    "Untrusted input moved out of privileged instructions"
+                    if known
+                    else "Untrusted input is now a user message; the instructions are unknown",
+                    (
+                        f"{path.source_kind} no longer reaches the instructions of the agent "
+                        f"with {', '.join(path.tool_names)}; it is now a user message."
+                        if known
+                        else f"{path.source_kind} now reaches the agent with "
+                        f"{', '.join(path.tool_names)} as a user message. The origin of its "
+                        "instructions is unknown, so they may still be controlled."
+                    )
+                    + " The tools are still reachable, at lower severity.",
                 )
             )
             continue
@@ -394,6 +479,33 @@ def _compare_impacts(
         )
 
     for path in removed:
+        slot = None
+        if path.path_class in (INSTRUCTION, DIRECT):
+            slot = moves.unresolved(path.prompt_anchor)
+        if slot is not None and slot.prompt.capabilities:
+            now = unresolved_impact(slot)
+            lost_track.add(now.id)
+            changes.append(
+                _change(
+                    DriftKind.IMPACT_PATH_UNRESOLVED,
+                    Severity.INFO,
+                    "Agent capability path can no longer be traced",
+                    f"{path.source_kind} reached bound tool(s) {', '.join(path.tool_names)} "
+                    f"before. {now.sink_kind} still drives {', '.join(now.tool_names)}, but "
+                    "its input could not be resolved statically. This is not a confirmed "
+                    "fix and is not gated; review it manually.",
+                    entity_type=EntityType.PROMPT.value,
+                    before_id=path.prompt_id,
+                    after_id=now.prompt_id,
+                    before_name=path.prompt_name,
+                    after_name=now.prompt_name,
+                    before_evidence=path.source_evidence,
+                    after_evidence=now.source_evidence or slot.prompt.source_evidence,
+                    evidence_level=now.evidence_level,
+                    details=_impact_details(now) | {"before": _impact_details(path)},
+                )
+            )
+            continue
         changes.append(
             _change(
                 DriftKind.IMPACT_PATH_REMOVED,
@@ -471,7 +583,7 @@ def _compare_impacts(
     known_before = {path.prompt_anchor for path in previous}
     known_semantic = {(path.sink_kind, _impact_signature(path)) for path in previous}
     for path in build_unresolved_impacts(candidate.inventory):
-        if path.prompt_anchor in known_before or (
+        if path.id in lost_track or path.prompt_anchor in known_before or (
             (path.sink_kind, _impact_signature(path)) in known_semantic
         ):
             continue
@@ -593,8 +705,9 @@ def compare_boms(baseline: ScanResult, candidate: ScanResult) -> BomComparison:
     exposure and impact paths.  Packages count whether or not they are AI
     packages, because a changed dependency is a changed BOM.
     """
-    before = _component_signature(baseline)
-    after = _component_signature(candidate)
+    shared = _shared_names(baseline, candidate)
+    before = _component_signature(baseline, shared)
+    after = _component_signature(candidate, shared)
     before_keys = {item[:2]: item for item in before}
     after_keys = {item[:2]: item for item in after}
     changed = sorted(
@@ -611,16 +724,48 @@ def compare_boms(baseline: ScanResult, candidate: ScanResult) -> BomComparison:
     )
 
 
-def _component_signature(result: ScanResult) -> list[tuple[str, ...]]:
+def _shared_names(*results: ScanResult) -> set[tuple[str, str]]:
+    """Names that alone do not tell a component: two providers use them in one scan."""
+    shared: set[tuple[str, str]] = set()
+    for result in results:
+        names = Counter(
+            (entity.type.value, entity.name.strip().lower())
+            for entity in result.inventory.entities
+        )
+        shared |= {name for name, count in names.items() if count > 1}
+    return shared
+
+
+def _component_keys(
+    result: ScanResult, shared: set[tuple[str, str]]
+) -> dict[str, tuple[str, str]]:
+    """(type, label) per entity id, the same for one component in both revisions."""
+    logical = logical_keys(result.inventory)
+    keys: dict[str, tuple[str, str]] = {}
+    for entity in result.inventory.entities:
+        kind, name = entity.type.value, entity.name.strip().lower()
+        if isinstance(entity, Agent):
+            # Its name holds a line number, which an unrelated edit moves.
+            _, file, _, ordinal = logical[entity.id]
+            name = f"agent@{file}#{int(ordinal) + 1} ({entity.framework or 'unknown'})"
+        elif (kind, name) in shared:
+            name = f"{name} ({entity.provider_key() or 'unknown'})"
+        keys[entity.id] = (kind, name)
+    return keys
+
+
+def _component_signature(
+    result: ScanResult, shared: set[tuple[str, str]]
+) -> list[tuple[str, ...]]:
+    keys = _component_keys(result, shared)
     signature: set[tuple[str, ...]] = set()
     for entity in result.inventory.entities:
         if isinstance(entity, Prompt):
             continue
-        fields = _security_fields(entity)
+        fields = declared_fields(entity)
         signature.add(
             (
-                entity.type.value,
-                entity.name.strip().lower(),
+                *keys[entity.id],
                 str(getattr(entity, "version", "") or ""),
                 repr(sorted(fields.items())),
             )
@@ -681,13 +826,16 @@ def _compare_entities(
     baseline: ScanResult,
     candidate: ScanResult,
 ) -> list[DriftChange]:
+    shared = _shared_names(baseline, candidate)
+    keys_baseline = _component_keys(baseline, shared)
+    keys_candidate = _component_keys(candidate, shared)
     before = {
-        entity.natural_key(): entity
+        keys_baseline[entity.id]: entity
         for entity in baseline.inventory.entities
         if not isinstance(entity, Prompt) and _ai_relevant(entity)
     }
     after = {
-        entity.natural_key(): entity
+        keys_candidate[entity.id]: entity
         for entity in candidate.inventory.entities
         if not isinstance(entity, Prompt) and _ai_relevant(entity)
     }
@@ -744,8 +892,8 @@ def _compare_entities(
                 )
             )
 
-        old_fields = _security_fields(old)
-        new_fields = _security_fields(new)
+        old_fields = declared_fields(old)
+        new_fields = declared_fields(new)
         if old_fields != new_fields:
             changes.append(
                 _change(
@@ -846,6 +994,51 @@ def _finding_text(finding: Finding) -> str:
     return f"{text} ({finding.source_evidence[0].location()})"
 
 
+#: Changes that read as an improvement, so they need the candidate to be analyzed.
+_IMPROVEMENT_KINDS = {
+    DriftKind.EXPOSURE_REMOVED,
+    DriftKind.IMPACT_PATH_REMOVED,
+    DriftKind.IMPACT_PATH_REDUCED,
+    DriftKind.COMPONENT_REMOVED,
+    DriftKind.FINDING_RESOLVED,
+}
+
+
+def _analysis_quality(baseline: ScanResult, candidate: ScanResult) -> DriftAnalysisQuality:
+    quality = DriftAnalysisQuality(
+        baseline=analysis_quality(baseline.inventory),
+        candidate=analysis_quality(candidate.inventory),
+    )
+    if quality.baseline.issues:
+        quality.notes.append(
+            "The baseline was not fully analyzed: a path reported as new may have existed "
+            "before, and what was fixed in those files is not shown."
+        )
+    if quality.candidate.issues:
+        quality.notes.append(
+            "The candidate was not fully analyzed: a path, finding or component that is gone "
+            "is not confirmed as resolved, and a new path in those files is not shown."
+        )
+    return quality
+
+
+def _mark_unconfirmed(changes: list[DriftChange], missed: set[str]) -> None:
+    """Name the unanalyzed files an apparent improvement runs through.
+
+    Only files in the change's own evidence are named.  Anything less direct is
+    left to the report-level note.
+    """
+    for change in changes:
+        if change.kind not in _IMPROVEMENT_KINDS:
+            continue
+        files = {evidence.file for evidence in change.before_evidence}
+        # A removed path has its hops at the top level, a reduced one under "before".
+        path = change.details.get("before", change.details)
+        files |= {node["file"] for node in path.get("nodes", []) if node.get("file")}
+        if unconfirmed := sorted(files & missed):
+            change.details["unconfirmed_files"] = unconfirmed
+
+
 def _compare_coverage(baseline: ScanResult, candidate: ScanResult) -> list[DriftChange]:
     """Source files the baseline was analyzed in and the candidate was not.
 
@@ -888,7 +1081,12 @@ def _compare_coverage(baseline: ScanResult, candidate: ScanResult) -> list[Drift
                         kind="file",
                     )
                 ],
-                details={"analyzed_in_baseline": lost},
+                details={
+                    "analyzed_in_baseline": lost,
+                    "reason": candidate.inventory.stats.incomplete_reasons.get(
+                        file, IncompleteReason.UNSPECIFIED
+                    ).value,
+                },
             )
         )
     return changes
@@ -1047,42 +1245,6 @@ def _usage_state(entity: Entity) -> tuple[str, int]:
     return ("unknown", 0)
 
 
-def _security_fields(entity: Entity) -> dict[str, Any]:
-    if isinstance(entity, Model):
-        return {
-            "provider": entity.provider,
-            "revision": entity.revision,
-            "revision_pinned": entity.revision_pinned,
-            "formats": sorted(entity.formats),
-        }
-    if isinstance(entity, Package):
-        return {
-            "ecosystem": entity.ecosystem,
-            "version": entity.version,
-            "version_pinned": entity.version_pinned,
-        }
-    if isinstance(entity, Service):
-        return {"kind": entity.kind, "endpoint": entity.endpoint}
-    if isinstance(entity, Agent):
-        return {
-            "framework": entity.framework,
-            "tools": sorted(entity.tools),
-            "model_refs": sorted(entity.model_refs),
-        }
-    if isinstance(entity, Tool):
-        # The tool's code, not its reachability: state is behavior and is
-        # compared by `_compare_tools`, so an identical BOM stays identical.
-        return {"framework": entity.framework, "capabilities": _tool_signature(entity)}
-    return {}
-
-
-def _tool_signature(tool: Tool) -> list[str]:
-    return sorted(
-        f"{item.kind}:{item.operation}:{','.join(item.controlled_parameters)}"
-        for item in tool.capabilities
-    )
-
-
 def _compare_tools(
     baseline: ScanResult, candidate: ScanResult, earlier: list[DriftChange]
 ) -> list[DriftChange]:
@@ -1101,11 +1263,11 @@ def _compare_tools(
         for name in change.details.get("tools", [])
     }
     by_key = {tool.natural_key(): tool for tool in before}
-    by_shape = {(tool.tool_name, tuple(_tool_signature(tool))): tool for tool in before}
+    by_shape = {(tool.tool_name, tuple(tool_signature(tool))): tool for tool in before}
     changes: list[DriftChange] = []
     for tool in after:
         old = by_key.get(tool.natural_key()) or by_shape.get(
-            (tool.tool_name, tuple(_tool_signature(tool)))
+            (tool.tool_name, tuple(tool_signature(tool)))
         )
         old_state = old.state if old is not None else "absent"
         if tool.state != "potentially_reachable" or old_state == tool.state:
@@ -1145,7 +1307,7 @@ def _compare_tools(
                     "before_state": old_state,
                     "after_state": tool.state,
                     "trust_boundary": tool.trust_boundary,
-                    "capabilities": _tool_signature(tool),
+                    "capabilities": tool_signature(tool),
                 },
             )
         )

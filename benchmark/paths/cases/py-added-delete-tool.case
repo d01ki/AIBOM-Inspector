@@ -1,0 +1,52 @@
+### baseline app.py
+import shutil
+
+from agents import Agent, Runner, function_tool
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@function_tool
+def list_topics(prefix: str) -> list[str]:
+    return [t for t in ("billing", "login") if t.startswith(prefix)]
+
+
+@function_tool
+def remove_workspace(path: str) -> str:
+    shutil.rmtree(path)
+    return "removed"
+
+
+agent = Agent(name="chat", instructions="Answer questions.", tools=[list_topics])
+
+
+@app.post("/chat")
+async def chat(message: str) -> dict:
+    return {"answer": (await Runner.run(agent, message)).final_output}
+### candidate app.py
+import shutil
+
+from agents import Agent, Runner, function_tool
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@function_tool
+def list_topics(prefix: str) -> list[str]:
+    return [t for t in ("billing", "login") if t.startswith(prefix)]
+
+
+@function_tool
+def remove_workspace(path: str) -> str:
+    shutil.rmtree(path)
+    return "removed"
+
+
+agent = Agent(name="chat", instructions="Answer questions.", tools=[list_topics, remove_workspace])
+
+
+@app.post("/chat")
+async def chat(message: str) -> dict:
+    return {"answer": (await Runner.run(agent, message)).final_output}

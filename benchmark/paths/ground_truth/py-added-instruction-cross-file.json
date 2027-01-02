@@ -1,0 +1,38 @@
+{
+  "id": "py-added-instruction-cross-file",
+  "language": "python",
+  "situation": "added",
+  "notes": [],
+  "agents": {
+    "support": {
+      "baseline": {
+        "file": "support/agent.py",
+        "text": "Agent("
+      },
+      "candidate": {
+        "file": "support/agent.py",
+        "text": "Agent("
+      }
+    }
+  },
+  "baseline": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "instruction",
+        "agent": "support",
+        "tool": "run_command",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

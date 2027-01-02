@@ -1,0 +1,46 @@
+{
+  "id": "py-unresolved-stored-instructions",
+  "language": "python",
+  "situation": "unresolved",
+  "notes": [
+    "Who can write the policy table is not visible in the code."
+  ],
+  "agents": {
+    "policy": {
+      "baseline": {
+        "file": "app.py",
+        "text": "Agent("
+      },
+      "candidate": {
+        "file": "app.py",
+        "text": "Agent("
+      }
+    }
+  },
+  "baseline": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [],
+    "unresolved": [
+      {
+        "region": "instruction",
+        "agent": "policy",
+        "tool": "run_command",
+        "operation": "command_execution"
+      }
+    ],
+    "unanalyzable": []
+  },
+  "undetermined_changes": [
+    {
+      "region": "instruction",
+      "agent": "policy",
+      "tool": "run_command",
+      "operation": "command_execution",
+      "reason": "unresolved"
+    }
+  ]
+}

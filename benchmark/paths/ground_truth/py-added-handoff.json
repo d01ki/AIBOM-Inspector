@@ -1,0 +1,51 @@
+{
+  "id": "py-added-handoff",
+  "language": "python",
+  "situation": "added",
+  "notes": [
+    "A handoff passes the conversation on, so the second agent reads the same message.",
+    "docs/limitations.md lists handoffs as not followed; the path exists all the same."
+  ],
+  "agents": {
+    "ops": {
+      "baseline": {
+        "file": "app.py",
+        "text": "ops = Agent("
+      },
+      "candidate": {
+        "file": "app.py",
+        "text": "ops = Agent("
+      }
+    },
+    "triage": {
+      "baseline": {
+        "file": "app.py",
+        "text": "triage = Agent("
+      },
+      "candidate": {
+        "file": "app.py",
+        "text": "triage = Agent("
+      }
+    }
+  },
+  "baseline": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [
+      {
+        "source": "remote_request",
+        "region": "user_message",
+        "agent": "ops",
+        "tool": "run_command",
+        "operation": "command_execution",
+        "evidence": "proven"
+      }
+    ],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

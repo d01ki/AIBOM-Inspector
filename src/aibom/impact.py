@@ -328,67 +328,77 @@ def build_unresolved_impacts(inventory: Inventory) -> list[ImpactPath]:
     reviewer — and a drift report — can see that the analysis stopped short,
     instead of reading the silence as safety.
     """
-    found: list[ImpactPath] = []
-    for slot in prompt_slots(inventory):
-        prompt = slot.prompt
-        if (
-            prompt.kind not in _PRIVILEGED
-            or prompt.user_controlled is not None
-            or not prompt.capabilities
-            or prompt.usage.reachable is Reachability.FALSE
-        ):
-            continue
-        capabilities = _sorted_capabilities(prompt)
-        stops = sorted(
-            {
-                f"{step.operation} at {step.file}:{step.line}"
-                for step in prompt.data_flow_path
-                if step.operation
-                in {
-                    "unknown_symbol",
-                    "dynamic_expression",
-                    "opaque_call",
-                    EXTERNAL_CONTENT,
-                    "max_depth",
-                    "cycle",
-                }
-                | POTENTIAL_OPERATIONS
+    return sorted(
+        (
+            unresolved_impact(slot)
+            for slot in prompt_slots(inventory)
+            if slot.prompt.kind in _PRIVILEGED and is_unresolved(slot.prompt)
+            if slot.prompt.capabilities
+        ),
+        key=lambda path: path.id,
+    )
+
+
+def is_unresolved(prompt: Prompt) -> bool:
+    """The prompt is in use, and what fills it could not be traced."""
+    return prompt.user_controlled is None and prompt.usage.reachable is not Reachability.FALSE
+
+
+def unresolved_impact(slot: PromptSlot) -> ImpactPath:
+    """What a prompt with an unresolved input would reach, for a prompt of any role."""
+    prompt = slot.prompt
+    path_class = INSTRUCTION if prompt.kind in _PRIVILEGED else DIRECT
+    what = "privileged instruction" if path_class == INSTRUCTION else "user message"
+    capabilities = _sorted_capabilities(prompt)
+    stops = sorted(
+        {
+            f"{step.operation} at {step.file}:{step.line}"
+            for step in prompt.data_flow_path
+            if step.operation
+            in {
+                "unknown_symbol",
+                "dynamic_expression",
+                "opaque_call",
+                EXTERNAL_CONTENT,
+                "max_depth",
+                "cycle",
             }
-        )
-        identity = "\x1f".join(("unresolved", slot.anchor, _signature(capabilities)))
-        sink = [item.model_copy() for item in prompt.source_evidence if item.kind == "sink"]
-        found.append(
-            ImpactPath(
-                id=f"impact-unknown:{hashlib.sha256(identity.encode('utf-8')).hexdigest()[:16]}",
-                exposure_path_id="",
-                prompt_anchor=slot.anchor,
-                prompt_id=prompt.id,
-                prompt_name=prompt.name,
-                source_kind="unresolved",
-                sink_kind=prompt.sink_kind or "",
-                trust_boundary="unknown",
-                model_names=list(prompt.model_refs),
-                tool_names=sorted({item.tool_name for item in capabilities}),
-                capabilities=capabilities,
-                severity=Severity.INFO,
-                reachable=prompt.usage.reachable,
-                confidence=0.0,
-                source_evidence=sink,
-                evidence_level=UNKNOWN,
-                impact_severity=_max_severity(capabilities),
-                cross_file=_cross_file(prompt, capabilities),
-                semantic_key=semantic_key(
-                    "unresolved", prompt.sink_kind or "", "unknown", capabilities
-                ),
-                limitations=[
-                    "The origin of the privileged instruction could not be resolved "
-                    "statically; this is neither proven safe nor proven reachable.",
-                    *(f"Analysis stopped: {stop}." for stop in stops[:5]),
-                ],
-                nodes=_nodes(prompt, list(prompt.model_refs), capabilities, []),
-            )
-        )
-    return sorted(found, key=lambda path: path.id)
+            | POTENTIAL_OPERATIONS
+        }
+    )
+    identity = "\x1f".join(("unresolved", slot.anchor, _signature(capabilities)))
+    sink = [item.model_copy() for item in prompt.source_evidence if item.kind == "sink"]
+    return ImpactPath(
+        id=f"impact-unknown:{hashlib.sha256(identity.encode('utf-8')).hexdigest()[:16]}",
+        path_class=path_class,
+        route_label=ROUTE_LABELS[path_class],
+        exposure_path_id="",
+        prompt_anchor=slot.anchor,
+        prompt_id=prompt.id,
+        prompt_name=prompt.name,
+        source_kind="unresolved",
+        sink_kind=prompt.sink_kind or "",
+        trust_boundary="unknown",
+        model_names=list(prompt.model_refs),
+        tool_names=sorted({item.tool_name for item in capabilities}),
+        capabilities=capabilities,
+        severity=Severity.INFO,
+        reachable=prompt.usage.reachable,
+        confidence=0.0,
+        source_evidence=sink,
+        evidence_level=UNKNOWN,
+        impact_severity=_max_severity(capabilities),
+        cross_file=_cross_file(prompt, capabilities),
+        semantic_key=semantic_key(
+            "unresolved", prompt.sink_kind or "", "unknown", capabilities
+        ),
+        limitations=[
+            f"The origin of the {what} could not be resolved "
+            "statically; this is neither proven safe nor proven reachable.",
+            *(f"Analysis stopped: {stop}." for stop in stops[:5]),
+        ],
+        nodes=_nodes(prompt, list(prompt.model_refs), capabilities, []),
+    )
 
 
 def semantic_key(

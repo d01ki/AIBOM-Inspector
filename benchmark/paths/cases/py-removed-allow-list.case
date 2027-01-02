@@ -1,0 +1,50 @@
+### baseline app.py
+import subprocess
+
+from agents import Agent, Runner, function_tool
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@function_tool
+def run_command(command: str) -> str:
+    return subprocess.run(command, shell=True, capture_output=True, text=True).stdout
+
+
+STYLES = {"short": "Answer in one line.", "long": "Explain in detail."}
+
+
+@app.post("/chat")
+async def chat(style: str) -> dict:
+    agent = Agent(
+        name="styled",
+        instructions="Style: " + style,
+        tools=[run_command],
+    )
+    return {"answer": (await Runner.run(agent, "Check the host.")).final_output}
+### candidate app.py
+import subprocess
+
+from agents import Agent, Runner, function_tool
+from fastapi import FastAPI
+
+app = FastAPI()
+
+
+@function_tool
+def run_command(command: str) -> str:
+    return subprocess.run(command, shell=True, capture_output=True, text=True).stdout
+
+
+STYLES = {"short": "Answer in one line.", "long": "Explain in detail."}
+
+
+@app.post("/chat")
+async def chat(style: str) -> dict:
+    agent = Agent(
+        name="styled",
+        instructions=STYLES.get(style, STYLES["short"]),
+        tools=[run_command],
+    )
+    return {"answer": (await Runner.run(agent, "Check the host.")).final_output}

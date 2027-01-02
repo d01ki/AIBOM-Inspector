@@ -1,0 +1,31 @@
+{
+  "id": "py-benign-operator",
+  "language": "python",
+  "situation": "benign",
+  "notes": [
+    "The person typing is the one whose machine runs the command, so the text is not from someone else."
+  ],
+  "agents": {
+    "local": {
+      "baseline": {
+        "file": "cli.py",
+        "text": "Agent("
+      },
+      "candidate": {
+        "file": "cli.py",
+        "text": "Agent("
+      }
+    }
+  },
+  "baseline": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "candidate": {
+    "paths": [],
+    "unresolved": [],
+    "unanalyzable": []
+  },
+  "undetermined_changes": []
+}

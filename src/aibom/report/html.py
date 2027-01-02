@@ -14,6 +14,7 @@ from aibom.compliance.minimum_elements import (
     ElementStatus,
     evaluate_cyclonedx,
 )
+from aibom.coverage import unsupported_path_languages
 from aibom.export.cyclonedx import SbomContext, to_cyclonedx
 from aibom.graph import build_graph
 from aibom.inventory import Inventory, dependencies_resolved
@@ -251,6 +252,14 @@ def coverage_notes(inventory: Inventory) -> list[str]:
             f"{len(inventory.stats.skipped_files)} file(s) were not read (over the 2 MB limit "
             f"or unreadable): {_some(inventory.stats.skipped_files)}."
         )
+    if inventory.stats.coverage is not None:
+        count, languages = unsupported_path_languages(inventory.stats.coverage)
+        if count:
+            notes.append(
+                f"{count} file(s) in {', '.join(languages)} have no path analysis: it covers "
+                "Python and JavaScript/TypeScript only. That no input-to-tool path is reported "
+                "says nothing about them."
+            )
     return notes
 
 
