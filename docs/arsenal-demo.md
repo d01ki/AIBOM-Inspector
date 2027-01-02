@@ -1,15 +1,5 @@
 # Black Hat Arsenal 実演手順
 
-## 最初に見せる1クリックのデモ
-
-Web UI を開き、**Explore demo** を押します。同梱した2つの版をその場で解析し、ネット接続、API キー、LLM は使いません。
-
-1. **Component changes 0**、**New attack paths 1** を示します。部品の構成は同じで、攻撃経路だけが増えています。
-2. **Before** と **After** を見比べます。After では HTTP パラメーターが `prompts/builder.py:8` を通って特権プロンプトに届き、シェルを実行するツールまでつながります。赤い **Changed line** を押すと、ファイルと行番号、根拠の強さ、限界が出ます。
-3. **Source change** で、原因になった1行を示します。
-
-**Permission changes** は「Not evaluated」です。デモに権限の定義ファイルがないためで、「変化なし」ではありません。経路は静的解析の結果なので、「悪用できることを証明した」とは言わないでください。
-
 ## 3つの実演パターン
 
 | パターン | 公開 OSS と固定コミット | 実演で見せる箇所 |
@@ -40,7 +30,7 @@ docker compose up -d --build --wait aibom
 
 1. **Repository URL** に、上表のリンクから `/tree/...` を除いたリポジトリ URL を入力します。
 2. **Branch, tag or commit** に、上表のリンク末尾にある40桁の SHA を入力します。
-3. **Analyze** を押します。最初に **AI usage map** が開きます。一覧で見せる場合は **Inventory** を選びます。
+3. **Analyze repository** を押し、**AI usage map** または **Inventory** を開きます。
 
 ローカルの Web UI から URL を解析する場合も GitHub への接続が必要です。ビルド済みのイメージで UI を再起動する場合は、`docker compose up -d --no-build --pull never --wait aibom` を実行します。
 

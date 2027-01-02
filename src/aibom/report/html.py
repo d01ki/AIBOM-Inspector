@@ -24,19 +24,19 @@ from aibom.policy import production_view
 from aibom.risk.scoring import headline
 
 _SEVERITY_COLOR = {
-    Severity.CRITICAL: "#dc2626",
-    Severity.HIGH: "#dc2626",
-    Severity.MEDIUM: "#d97706",
-    Severity.LOW: "#737373",
-    Severity.INFO: "#d4d4d4",
+    Severity.CRITICAL: "#b3123b",
+    Severity.HIGH: "#d64500",
+    Severity.MEDIUM: "#b8860b",
+    Severity.LOW: "#3a7d3a",
+    Severity.INFO: "#5a6472",
 }
-_NO_FINDING_COLOR = "#a3a3a3"
+_GRADE_COLOR = {"A": "#2e8b57", "B": "#6a9c3a", "C": "#b8860b", "D": "#d64500", "F": "#b3123b"}
 
 _ELEMENT_COLOR = {
-    ElementStatus.SATISFIED: "#16a34a",
-    ElementStatus.PARTIAL: "#d97706",
-    ElementStatus.DECLARED_UNKNOWN: "#737373",
-    ElementStatus.MISSING: "#dc2626",
+    ElementStatus.SATISFIED: "#2e8b57",
+    ElementStatus.PARTIAL: "#b8860b",
+    ElementStatus.DECLARED_UNKNOWN: "#556070",
+    ElementStatus.MISSING: "#b3123b",
 }
 _ELEMENT_LABEL = {
     ElementStatus.SATISFIED: "ok",
@@ -50,73 +50,94 @@ _ORIGIN_LABEL = {
     ElementOrigin.NEW_2026: "2026 new",
 }
 
-# The look of web/app.css. The file is opened alone, so it carries its own copy
-# and uses the system's fonts. Color is a mark next to a word, never the only sign.
 _CSS = """
 :root { color-scheme: light; }
 * { box-sizing: border-box; }
-body { margin: 0; font: 14px/1.5 Geist, system-ui, -apple-system, Segoe UI, Roboto, Helvetica,
-  Arial, sans-serif; color: #171717; background: #fff; }
-.wrap { max-width: 1248px; margin: 0 auto; padding: 48px 24px 64px; }
-h1 { font-size: 28px; font-weight: 600; letter-spacing: -.02em; line-height: 1.2; margin: 0 0 8px;
-  overflow-wrap: anywhere; }
-h2 { font-size: 18px; font-weight: 600; letter-spacing: -.01em; margin: 48px 0 12px; }
-.sub { color: #737373; margin: 0 0 24px; font-size: 13px; overflow-wrap: anywhere; }
-.scope-note { margin: 0 0 24px; color: #525252; font-size: 13px; }
+body { margin: 0; font: 1rem/1.55 -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+  color: #1c2330; background: #f5f6f8; }
+.wrap { max-width: 1600px; margin: 0 auto; padding: 32px clamp(16px, 2vw, 32px) 64px; }
+h1 { font-size: clamp(1.5rem, 2.5vw, 2rem); margin: 0 0 4px; overflow-wrap: anywhere; }
+h2 { font-size: 1.375rem; margin: 36px 0 12px; }
+.sub { color: #5a6472; margin: 0 0 24px; font-size: .9375rem; overflow-wrap: anywhere; }
+.scope-note { margin: -12px 0 20px; padding: 9px 11px; border: 1px solid #d8dee8;
+  border-radius: 7px; background: #f8fafc; color: #4b5563; font-size: .9375rem; }
 .cards { display: flex; flex-wrap: wrap; gap: 16px; align-items: stretch; }
-.score { flex: 0 0 200px; border: 1px solid #e5e5e5; border-radius: 8px; padding: 16px; }
-.score .num { font-size: 32px; font-weight: 600; line-height: 1.2; }
-.score .grade { font-size: 12px; color: #737373; margin-top: 4px; }
-.cats { flex: 1 1 300px; border: 1px solid #e5e5e5; border-radius: 8px; padding: 8px 16px; }
-.cat { margin: 8px 0; }
-.cat .row { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; }
-.bar { height: 4px; border-radius: 2px; background: #f5f5f5; overflow: hidden; }
-.bar > span { display: block; height: 100%; background: #171717; }
-.chips { margin: 16px 0 0; display: flex; flex-wrap: wrap; gap: 8px 16px; }
-.chip, .sev { display: inline-flex; align-items: center; gap: 6px; font-size: 13px;
-  font-weight: 500; white-space: nowrap; }
-.chip::before, .sev::before { content: ""; width: 8px; height: 8px; border-radius: 50%;
-  background: var(--mark); }
-.table-scroll { overflow-x: auto; border: 1px solid #e5e5e5; border-radius: 8px; }
-table { width: 100%; min-width: 600px; border-collapse: collapse; }
-th, td { text-align: left; padding: 10px 12px; font-size: 13px; vertical-align: top;
-  overflow-wrap: anywhere; border-bottom: 1px solid #e5e5e5; }
-th { font-size: 12px; font-weight: 400; color: #737373; }
+.score { flex: 0 0 180px; background: #fff; border-radius: 12px; padding: 20px; text-align: center;
+  box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.score .num { font-size: 52px; font-weight: 700; line-height: 1; }
+.score .grade { font-size: 14px; color: #5a6472; margin-top: 6px; }
+.cats { flex: 1 1 300px; background: #fff; border-radius: 12px; padding: 16px 20px;
+  box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.cat { margin: 10px 0; }
+.cat .row { display: flex; justify-content: space-between; font-size: .9375rem;
+  margin-bottom: 3px; }
+.bar { height: 8px; border-radius: 4px; background: #e6e8ec; overflow: hidden; }
+.bar > span { display: block; height: 100%; border-radius: 4px; }
+.chips { margin: 16px 0 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { font-size: .875rem; font-weight: 600; color: #fff; padding: 3px 10px;
+  border-radius: 999px; }
+.table-scroll { overflow-x: auto; border-radius: 12px;
+  box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+table { width: 100%; min-width: 600px; border-collapse: collapse; background: #fff; }
+th, td { text-align: left; padding: 10px 12px; font-size: 1rem; vertical-align: top;
+  overflow-wrap: anywhere; border-bottom: 1px solid #eef0f3; }
+th { background: #fafbfc; font-size: .875rem; text-transform: uppercase; letter-spacing: .04em;
+  color: #5a6472; }
 tr:last-child td { border-bottom: none; }
-code { font-family: Geist Mono, ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: .93em; overflow-wrap: anywhere; }
-.rem { color: #525252; font-size: 13px; margin-top: 4px; }
-.empty { border: 1px solid #e5e5e5; border-radius: 8px; padding: 24px; color: #525252; }
-.graph-card { margin: 0; padding: 16px; overflow-x: auto; border: 1px solid #e5e5e5;
-  border-radius: 8px; }
+.sev { font-weight: 700; color: #fff; padding: 2px 8px; border-radius: 6px; font-size: .8125rem;
+  white-space: nowrap; }
+code { background: #eef0f3; padding: 1px 5px; border-radius: 4px; font-size: .9em;
+  overflow-wrap: anywhere; }
+.rem { color: #3a4453; font-size: .9375rem; margin-top: 4px; }
+.empty { background: #fff; border-radius: 12px; padding: 24px; text-align: center; color: #2e8b57;
+  box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.graph-card { margin: 0; padding: 18px; overflow-x: auto; background: #fff; border-radius: 12px;
+  box-shadow: 0 1px 3px rgba(0,0,0,.08); }
 .graph-card svg { display: block; width: 100%; min-width: 900px; height: auto; }
-.graph-edge { stroke: #a3a3a3; stroke-width: 1.25; }
+.graph-edge { stroke: #9aa3b2; stroke-width: 1.5; stroke-opacity: .55; }
 .graph-node circle { stroke: #fff; stroke-width: 2.5; }
-.graph-node text { fill: #171717; font-size: 13px; font-weight: 500; }
-.graph-legend { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 12px 0 0; color: #525252;
-  font-size: 12px; }
+.graph-node text { fill: #263142; font-size: .875rem; font-weight: 600; }
+.graph-legend { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 12px 0 0;
+  color: #5a6472; font-size: .875rem; }
 .graph-legend span { display: inline-flex; align-items: center; gap: 6px; }
-.graph-legend i { width: 8px; height: 8px; border-radius: 50%; }
-.exposure-paths, .impact-paths { display: grid; gap: 8px; margin: 0 0 12px; font-size: 13px; }
-.exposure-path, .impact-path { border: 1px solid #e5e5e5; border-radius: 8px; padding: 12px 16px; }
-.exposure-path strong { display: block; margin-bottom: 4px; }
-.exposure-path .meta, .impact-path .meta { color: #737373; margin-left: 4px; }
-.impact-path { border-color: #dc2626; }
-.impact-path strong { display: block; margin-bottom: 4px; color: #dc2626; }
-.impact-path .route { display: block; margin-bottom: 4px; font-weight: 600; }
-footer { margin-top: 48px; color: #737373; font-size: 12px; }
-.headline { border: 1px solid #e5e5e5; border-radius: 8px; padding: 16px; margin: 24px 0;
-  color: #525252; }
-.headline strong { font-size: 18px; font-weight: 600; display: block; color: #171717; }
-.headline.action_required strong { color: #dc2626; }
-.coverage { font-size: 13px; color: #525252; margin: 0 0 24px; }
-.coverage li { margin: 4px 0; }
-.adv { font-size: 13px; color: #525252; margin-top: 4px; }
+.graph-legend i { width: 10px; height: 10px; border-radius: 50%; }
+.exposure-paths { display: grid; gap: 8px; margin: 0 0 12px; }
+.exposure-path { background: #fff; border: 1px solid #e1e5ea; border-left: 4px solid #6b7280;
+  border-radius: 8px; padding: 10px 12px; font-size: .9375rem; }
+.exposure-path.privileged { border-left-color: #d64500; }
+.exposure-path strong { display: block; margin-bottom: 3px; }
+.exposure-path .meta { color: #5a6472; margin-left: 6px; }
+.impact-paths { display: grid; gap: 10px; margin: 0 0 14px; }
+.impact-path { background: #fff7f8; border: 1px solid #d7b2b7; border-left: 5px solid #b3123b;
+  border-radius: 8px; padding: 12px 14px; font-size: .9375rem; }
+.impact-path strong { display: block; margin-bottom: 4px; color: #7e2532; }
+.impact-path .route { display: block; margin-bottom: 4px; font-weight: 650; }
+footer { margin-top: 40px; color: #5a6472; font-size: .9375rem; }
+.headline { border-radius: 10px; padding: 14px 18px; margin: 18px 0; border: 1px solid #ccd3dc;
+  background: #fff; }
+.headline strong { font-size: 20px; display: block; }
+.headline.action_required { border-left: 6px solid #b3123b; }
+.headline.review { border-left: 6px solid #b8860b; }
+.headline.no_findings { border-left: 6px solid #2e8b57; }
+.coverage { font-size: .9375rem; color: #3b4452; background: #fff; border: 1px solid #e1e5ea;
+  border-radius: 8px; padding: 10px 14px; margin: 0 0 16px; }
+.coverage li { margin: 2px 0; }
+.adv { font-size: .9375rem; color: #3b4452; margin-top: 4px; }
 @media (max-width: 600px) {
-  .wrap { padding: 24px 16px 48px; }
+  .wrap { padding-top: 20px; }
   .graph-card { padding: 12px; }
 }
 """
+
+_TYPE_COLOR = {
+    "model": "#3a6ea5",
+    "dataset": "#7a5ea5",
+    "prompt": "#9c7a2e",
+    "agent": "#2e7d5b",
+    "service": "#556070",
+    "package": "#8a6d3b",
+    "license": "#667085",
+}
 
 
 def render_html(
@@ -308,19 +329,21 @@ def _scope_notice(inventory: Inventory) -> str:
 
 def _score_cards(score: SecurityScore) -> str:
     grade = score.grade
+    color = _GRADE_COLOR.get(grade, "#5a6472")
     bars: list[str] = []
     for cat in score.categories:
+        bar_color = "#2e8b57" if cat.score >= 75 else "#b8860b" if cat.score >= 50 else "#b3123b"
         bars.append(
             "<div class='cat'>"
             f"<div class='row'><span>{escape(cat.category.value)}</span>"
             f"<span>{cat.score} · {cat.finding_count} finding(s)</span></div>"
             "<div class='bar'>"
-            f"<span style='width:{cat.score}%'></span></div>"
+            f"<span style='width:{cat.score}%;background:{bar_color}'></span></div>"
             "</div>"
         )
     return (
         "<div class='cards'>"
-        f"<div class='score'><div class='num'>{score.overall}</div>"
+        f"<div class='score'><div class='num' style='color:{color}'>{score.overall}</div>"
         f"<div class='grade'>/ 100 · hygiene grade {grade} (secondary)</div></div>"
         f"<div class='cats'>{''.join(bars)}</div>"
         "</div>"
@@ -333,7 +356,7 @@ def _severity_chips(score: SecurityScore) -> str:
         n = score.severity_counts.get(sev.value, 0)
         if n:
             chips.append(
-                f"<span class='chip' style='--mark:{_SEVERITY_COLOR[sev]}'>"
+                f"<span class='chip' style='background:{_SEVERITY_COLOR[sev]}'>"
                 f"{n} {escape(sev.value)}</span>"
             )
     if not chips:
@@ -359,7 +382,7 @@ def _findings_section(findings: list[Finding]) -> str:
             )
         rows.append(
             "<tr>"
-            f"<td><span class='sev' style='--mark:{_SEVERITY_COLOR[f.severity]}'>"
+            f"<td><span class='sev' style='background:{_SEVERITY_COLOR[f.severity]}'>"
             f"{escape(f.severity.value)}</span></td>"
             f"<td><code>{escape(f.rule_id)}</code></td>"
             f"<td><strong>{escape(f.title)}</strong><br>{escape(f.description)}"
@@ -482,7 +505,7 @@ def _graph_section(inventory: Inventory, findings: list[Finding]) -> str:
         color = (
             _SEVERITY_COLOR[Severity(severity)]
             if severity is not None
-            else _NO_FINDING_COLOR
+            else _TYPE_COLOR.get(node["type"], "#6b7280")
         )
         full_label = str(node["label"])
         label = full_label if len(full_label) <= 20 else f"{full_label[:19]}…"
@@ -508,10 +531,11 @@ def _graph_section(inventory: Inventory, findings: list[Finding]) -> str:
         )
 
     legend_items = [
-        (_SEVERITY_COLOR[Severity.HIGH], "critical or high"),
-        (_SEVERITY_COLOR[Severity.MEDIUM], "medium"),
-        (_SEVERITY_COLOR[Severity.LOW], "low"),
-        (_NO_FINDING_COLOR, "no finding"),
+        ("#b3123b", "critical"),
+        ("#d64500", "high"),
+        ("#b8860b", "medium"),
+        ("#3a7d3a", "low"),
+        ("#6b7280", "no finding"),
     ]
     legend = "".join(
         f"<span><i style='background:{color}'></i>{label}</span>"
@@ -530,7 +554,7 @@ def _graph_section(inventory: Inventory, findings: list[Finding]) -> str:
         "from a component to what it depends on, flows to, or is served by.</desc>"
         "<defs><marker id='graph-arrow' viewBox='0 0 10 10' refX='9' refY='5' "
         "markerWidth='7' markerHeight='7' orient='auto-start-reverse'>"
-        "<path d='M 0 0 L 10 5 L 0 10 z' fill='#a3a3a3'></path></marker></defs>"
+        "<path d='M 0 0 L 10 5 L 0 10 z' fill='#9aa3b2'></path></marker></defs>"
         f"{''.join(edges)}{''.join(node_markup)}</svg>"
         f"<figcaption class='graph-legend'>{legend}</figcaption>"
         "</figure>"
@@ -602,7 +626,7 @@ def _minimum_elements_section(inventory: Inventory, context: SbomContext | None)
         )
         rows.append(
             "<tr>"
-            f"<td><span class='sev' style='--mark:{_ELEMENT_COLOR[element.status]}'>"
+            f"<td><span class='sev' style='background:{_ELEMENT_COLOR[element.status]}'>"
             f"{escape(_ELEMENT_LABEL[element.status])}</span></td>"
             f"<td>{escape(element.name)}<div class='rem'>{detail}</div>{gaps}</td>"
             f"<td>{escape(_ORIGIN_LABEL[element.origin])}</td>"
