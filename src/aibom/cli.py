@@ -9,6 +9,7 @@ import contextlib
 import json
 import os
 import sys
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Annotated
 
@@ -33,7 +34,11 @@ from aibom.agent_security.scenario import (
     write_artifacts,
 )
 from aibom.cache import CacheLocationError, ScanCache
-from aibom.capability_drift import CapabilityDriftReport, compare_capabilities
+from aibom.capability_drift import (
+    CapabilityChange,
+    CapabilityDriftReport,
+    compare_capabilities,
+)
 from aibom.compliance.minimum_elements import (
     ElementOrigin,
     ElementStatus,
@@ -55,6 +60,14 @@ from aibom.export.cyclonedx import (
 from aibom.export.sarif import to_sarif_json
 from aibom.impact import ImpactPath, build_impact_paths
 from aibom.inventory import Inventory
+from aibom.mcp_manifest import (
+    McpChange,
+    McpDriftReport,
+    McpManifest,
+    compare_mcp,
+    find_mcp_manifest,
+    load_mcp_manifest,
+)
 from aibom.models.analysis import (
     AnalysisCoverage,
     AnalysisFeature,
@@ -904,6 +917,15 @@ def diff_scans(
             "Adds 'capabilities' to --output.",
         ),
     ] = False,
+    mcp_manifest: Annotated[
+        str | None,
+        typer.Option(
+            "--mcp-manifest",
+            help="Also compare the recorded MCP servers of both revisions: path of the "
+            "manifest relative to each of them (usually aibom-mcp.json). Adds 'mcp' to "
+            "--output. No server is contacted. For two files, use `aibom mcp-diff`.",
+        ),
+    ] = None,
     agent_privileges: Annotated[
         bool,
         typer.Option(
@@ -951,6 +973,12 @@ def diff_scans(
         raise typer.Exit(code=2)
 
     threshold = _parse_severity(fail_on)
+    # Before the scans: a mistake in the manifest should not cost their time.
+    mcp_report = None
+    if mcp_manifest is not None:
+        mcp_report = _compare_manifests(
+            lambda root: find_mcp_manifest(root, mcp_manifest), baseline, candidate
+        )
     cache = _open_cache(cache_dir, [baseline, candidate])
     baseline_result = run_scan(baseline, min_confidence=min_confidence, cache=cache)
     candidate_result = run_scan(candidate, min_confidence=min_confidence, cache=cache)
@@ -992,12 +1020,16 @@ def diff_scans(
         _render_drift(report)
         if capability_report is not None:
             _render_capabilities(capability_report)
+        if mcp_report is not None:
+            _render_mcp(mcp_report)
         if privilege_report is not None:
             render_privilege_drift(console, privilege_report)
     if output is not None:
         payload = report.model_dump_json(indent=2)
-        if privilege_report is not None or capability_report is not None:
+        if privilege_report or capability_report or mcp_report:
             merged = json.loads(payload)
+            if mcp_report is not None:
+                merged["mcp"] = mcp_report.model_dump(mode="json")
             if capability_report is not None:
                 merged["capabilities"] = capability_report.model_dump(mode="json")
             if privilege_report is not None:
@@ -1038,7 +1070,64 @@ def diff_scans(
         )
     ):
         raise typer.Exit(code=1)
+    if mcp_report is not None and _mcp_gate(mcp_report, threshold):
+        raise typer.Exit(code=1)
     if incomplete:
+        raise typer.Exit(code=1)
+
+
+def _compare_manifests(
+    load: Callable[[Path], McpManifest | None], baseline: Path, candidate: Path
+) -> McpDriftReport:
+    try:
+        before, after = load(baseline), load(candidate)
+        if before is None and after is None:
+            raise InputError("MCP manifest not found in either revision")
+    except (InputError, FileNotFoundError) as exc:
+        console.print(f"[red]error:[/red] {escape(str(exc))}")
+        raise typer.Exit(code=2) from None
+    return compare_mcp(before, after)
+
+
+def _mcp_gate(report: McpDriftReport, threshold: Severity | None) -> bool:
+    return threshold is not None and any(
+        change.gates and Severity(change.severity).rank >= threshold.rank
+        for change in report.changes
+    )
+
+
+@app.command("mcp-diff")
+def mcp_diff(
+    baseline: Annotated[Path, typer.Argument(help="MCP manifest (JSON) from before.")],
+    candidate: Annotated[Path, typer.Argument(help="MCP manifest (JSON) from after.")],
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write the comparison as JSON.")
+    ] = None,
+    fail_on: Annotated[
+        str | None,
+        typer.Option(
+            "--fail-on",
+            help="Exit non-zero if a confirmed change is at or above this severity. "
+            "'review required' never fails.",
+        ),
+    ] = None,
+    quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Print nothing.")] = False,
+) -> None:
+    """Compare two records of MCP servers: tools, descriptions, schemas, permissions.
+
+    The manifests hold what `tools/list` answered (format: docs/mcp-manifest.md).
+    No server is contacted and no tool is called. A list that could not be
+    retrieved is reported as such, never as removed tools.
+    """
+    threshold = _parse_severity(fail_on)
+    report = _compare_manifests(
+        lambda path: load_mcp_manifest(path, path.name), baseline, candidate
+    )
+    if not quiet:
+        _render_mcp(report)
+    if output is not None:
+        _write_or_exit(output, report.model_dump_json(indent=2), "MCP comparison")
+    if _mcp_gate(report, threshold):
         raise typer.Exit(code=1)
 
 
@@ -1320,9 +1409,28 @@ _CAPABILITY_STATUS = {
 
 def _render_capabilities(report: CapabilityDriftReport) -> None:
     console.print(f"\n{_CAPABILITY_STATUS[report.status]}")
-    for change in report.changes:
+    _render_changes([(change.agent, change) for change in report.changes], report.incomplete)
+
+
+_MCP_STATUS = {
+    "changed": "[yellow]MCP servers changed[/yellow]",
+    "review_required": "[yellow]MCP servers need a review[/yellow]",
+    "no_change": "[green]MCP servers unchanged[/green]",
+    "no_change_found": "[yellow]No MCP change found in what was retrieved[/yellow]",
+}
+
+
+def _render_mcp(report: McpDriftReport) -> None:
+    console.print(f"\n{_MCP_STATUS[report.status]}")
+    _render_changes([(change.server, change) for change in report.changes], report.incomplete)
+
+
+def _render_changes(
+    changes: Sequence[tuple[str | None, CapabilityChange | McpChange]], incomplete: list[str]
+) -> None:
+    for owner, change in changes:
         name = change.kind.replace("_", " ")
-        where = " / ".join(filter(None, [change.agent, change.tool]))
+        where = " / ".join(filter(None, [owner, change.tool]))
         console.print(
             f"  {change.severity.upper()} [bold]{name}[/bold] {escape(where)}", soft_wrap=True
         )
@@ -1330,11 +1438,13 @@ def _render_capabilities(report: CapabilityDriftReport) -> None:
         if change.before or change.after:
             before, after = (", ".join(side) or "none" for side in (change.before, change.after))
             console.print(f"    [dim]{escape(f'{before} -> {after}')}[/dim]", soft_wrap=True)
+        for line in change.details if isinstance(change, McpChange) else []:
+            console.print(f"    [dim]{escape(line)}[/dim]", soft_wrap=True)
         cited = change.after_evidence or change.before_evidence
         if cited:
             refs = ", ".join(dict.fromkeys(item.ref() for item in cited))
             console.print(f"    [dim]{escape(refs)}[/dim]", soft_wrap=True)
-    for item in report.incomplete:
+    for item in incomplete:
         console.print(f"  [dim]Not read in the candidate: {escape(item)}[/dim]", soft_wrap=True)
 
 

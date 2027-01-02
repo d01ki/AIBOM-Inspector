@@ -301,7 +301,8 @@ their limits above apply. In addition:
 - Outside boto3, an operation counts when a parameter of the tool reaches it. Reading
   local files is not an operation yet.
 - A tool whose code is not in the repository, such as `HostedMCPTool`, is listed for
-  review when it is added. A change in its settings is not compared.
+  review when it is added. A change in its settings is not compared. What a remote MCP
+  server offers is only known from an [MCP manifest](mcp-manifest.md#limits).
 - An agent without a variable is known by its tools. If two such agents in one file
   both change, they can be paired the wrong way round. Renaming an agent and changing
   its tools at once reads as one agent removed and one added.

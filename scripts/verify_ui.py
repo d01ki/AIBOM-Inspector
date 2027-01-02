@@ -296,49 +296,64 @@ def _revision_checks(page: Any, port: int) -> tuple[dict[str, Any], list[str]]:
     return checks, failures
 
 
-def _capability_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any], list[str]]:
-    """ "What agents can do": a row per change, the review marked, no markup from names."""
+def _tool_change_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any], list[str]]:
+    """ "What agents can do" and "MCP servers": a row per change, the review marked, and
+    no markup from names."""
     from aibom.agent_security.analyzer import analyze
     from aibom.capability_drift import compare_capabilities
+    from aibom.mcp_manifest import DEFAULT_MCP_MANIFEST, compare_mcp, find_mcp_manifest
     from aibom.service import run_scan
 
-    example = ROOT / "examples" / "capability-drift"
-    sides = {}
-    for name in ("baseline", "candidate", "unreadable"):
-        inventory = run_scan(example / name).inventory
-        sides[name] = (inventory, analyze(example / name, inventory))
+    def scanned(name: str) -> Any:
+        root = ROOT / "examples" / "capability-drift" / name
+        inventory = run_scan(root).inventory
+        return inventory, analyze(root, inventory)
+
+    def recorded(name: str) -> Any:
+        return find_mcp_manifest(ROOT / "examples" / "mcp-manifest" / name, DEFAULT_MCP_MANIFEST)
+
+    base, manifest = scanned("baseline"), recorded("baseline")
+    reports = []
+    for name in ("candidate", "unreadable"):
+        side = scanned(name)
+        reports.append(("capabilities", name, compare_capabilities(
+            base[0], side[0], base[1], side[1])))
+    for name in ("candidate", "unavailable"):
+        reports.append(("mcp", name, compare_mcp(manifest, recorded(name))))
+
     checks: dict[str, Any] = {}
     failures: list[str] = []
     page.set_viewport_size({"width": 1280, "height": 1000})
-    for name, tainted in (("candidate", False), ("unreadable", False), ("candidate", True)):
-        (old, old_agents), (new, new_agents) = sides["baseline"], sides[name]
-        report = compare_capabilities(old, new, old_agents, new_agents).model_dump(mode="json")
+    for (key, name, result), tainted in [(item, flag) for item in reports for flag in (0, 1)]:
+        report = result.model_dump(mode="json")
         sent = _taint(report) if tainted else report
 
-        # Playwright passes the request as a second argument, so `sent` is keyword-only.
-        def fulfill(route: Any, *, sent: Any = sent) -> None:
+        # Playwright passes the request as a second argument, so the rest is keyword-only.
+        def fulfill(route: Any, *, key: str = key, sent: Any = sent) -> None:
             response = route.fetch()
-            route.fulfill(response=response, json={**response.json(), "capabilities": sent})
+            route.fulfill(response=response, json={**response.json(), key: sent})
 
+        table = {"capabilities": "#capabilityChanges", "mcp": "#mcpChanges"}[key]
         page.route("**/api/diff/demo*", fulfill)
         page.goto(f"http://127.0.0.1:{port}/#compare")
         page.locator("#compareDemoPy").click()
-        page.wait_for_selector("#capabilityChanges", timeout=60_000)
+        page.wait_for_selector(table, timeout=10_000)
         page.unroute("**/api/diff/demo*")
-        rows = page.locator("#capabilityChanges tbody tr").all_inner_texts()
-        key = name + ("_tainted" if tainted else "")
-        checks[key] = rows
+        rows = page.locator(f"{table} tbody tr").all_inner_texts()
+        label = f"{key} {name}" + (" tainted" if tainted else "")
+        checks[label] = rows
         if len(rows) != len(report["changes"]):
-            failures.append(f"capabilities: {len(rows)} rows for {len(report['changes'])} changes")
+            failures.append(f"{label}: {len(rows)} rows for {len(report['changes'])} changes")
         if tainted and page.locator("[data-pwned]").count():
-            failures.append("capabilities: repository data rendered as markup")
+            failures.append(f"{label}: repository data rendered as markup")
         if not tainted:
-            marked = all("review required" in row.lower() for row in rows)
-            if marked != (name == "unreadable"):
-                failures.append(f"capabilities: {name} review marks are wrong: {rows}")
-            page.locator("#compareCapabilities").screenshot(
-                path=str(out / f"ui-{DEMOS}-capabilities-{name}.png")
+            marked = ["review required" in row.lower() for row in rows]
+            if marked != [not change["confirmed"] for change in report["changes"]]:
+                failures.append(f"{label}: review marks are wrong: {rows}")
+            page.locator(table).locator("xpath=../..").screenshot(
+                path=str(out / f"ui-{DEMOS}-{key}-{name}.png")
             )
+        page.goto("about:blank")  # the next table must not be this one
     return checks, failures
 
 
@@ -442,8 +457,8 @@ def run_demos(out: Path) -> int:
             checks, problems = _revision_checks(page, port)
             report["checks"]["revisions"] = checks
             failures += problems
-            checks, problems = _capability_checks(page, port, out)
-            report["checks"]["capabilities"] = checks
+            checks, problems = _tool_change_checks(page, port, out)
+            report["checks"]["tool-changes"] = checks
             failures += problems
             checks, problems = _injection_checks(page, port)
             report["checks"]["injection"] = checks

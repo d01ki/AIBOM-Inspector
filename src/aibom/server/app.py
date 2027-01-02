@@ -40,6 +40,12 @@ from aibom.export.cyclonedx import to_cyclonedx
 from aibom.export.sarif import to_sarif
 from aibom.graph import build_dependency_list, build_graph
 from aibom.impact import build_impact_paths, build_unresolved_impacts
+from aibom.mcp_manifest import (
+    DEFAULT_MCP_MANIFEST,
+    McpManifest,
+    compare_mcp,
+    find_mcp_manifest,
+)
 from aibom.policy import production_ai_component_count, production_view
 from aibom.report.html import coverage_notes, render_html
 from aibom.risk.scoring import headline
@@ -398,6 +404,7 @@ def create_app() -> FastAPI:
                     ref=req.base_ref,
                 )
                 base_agents = _agent_report(base_path, baseline, f"{display}@{req.base_ref}")
+                base_mcp = _mcp_manifest(base_path)
             with slots.held(client), cloner(req.repo_url, ref=req.head_ref) as head_path:
                 candidate = run_scan(
                     head_path,
@@ -406,6 +413,7 @@ def create_app() -> FastAPI:
                     ref=req.head_ref,
                 )
                 head_agents = _agent_report(head_path, candidate, f"{display}@{req.head_ref}")
+                head_mcp = _mcp_manifest(head_path)
         except CloneError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         payload = _to_drift_payload(baseline, candidate)
@@ -415,6 +423,7 @@ def create_app() -> FastAPI:
         payload["capabilities"] = _capability_payload(
             baseline, candidate, base_agents, head_agents
         )
+        payload["mcp"] = _mcp_payload(base_mcp, head_mcp)
         return payload
 
     @app.post("/api/diff/demo")
@@ -534,6 +543,27 @@ def _agent_report(
         return analyze_agents(path, result.inventory, display_target=label)
     except (InputError, FileNotFoundError) as exc:
         return str(exc)
+
+
+def _mcp_manifest(path: Path) -> McpManifest | str | None:
+    """The revision's ``aibom-mcp.json``, or why it could not be read."""
+    try:
+        return find_mcp_manifest(path, DEFAULT_MCP_MANIFEST)
+    except (InputError, FileNotFoundError) as exc:
+        return str(exc)
+
+
+def _mcp_payload(
+    before: McpManifest | str | None, after: McpManifest | str | None
+) -> dict[str, Any]:
+    if isinstance(before, str) or isinstance(after, str):
+        return {"status": "failed", "reason": before if isinstance(before, str) else str(after)}
+    if before is None and after is None:
+        return {
+            "status": "not_evaluated",
+            "reason": f"neither revision has an {DEFAULT_MCP_MANIFEST}",
+        }
+    return compare_mcp(before, after).model_dump(mode="json")
 
 
 def _capability_payload(

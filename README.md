@@ -140,7 +140,8 @@ For a Python installation, run `pip install -e ".[server]"`, then
   web app and API, what it detects
 - [Architecture](docs/architecture.md) ·
   [Detection methodology](docs/detection-methodology.md) ·
-  [Agent privilege drift](docs/agent-privilege-drift.md)
+  [Agent privilege drift](docs/agent-privilege-drift.md) ·
+  [MCP manifest](docs/mcp-manifest.md)
 - [Benchmark](docs/benchmark-methodology.md): 20 pinned public repositories,
   ground truth written before scanning ·
   [Known limitations](docs/limitations.md)

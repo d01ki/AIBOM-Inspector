@@ -460,6 +460,12 @@ For each cloud operation, `permission` keeps four answers apart:
 The policies are optional; without them the first two say so. The Compare view shows
 the same table under "What agents can do".
 
+### MCP servers that change without the code
+
+`aibom mcp-diff before.json after.json` and `aibom diff --mcp-manifest aibom-mcp.json`
+compare recorded MCP servers: tools, descriptions, schemas and permissions. The format,
+and how a server that did not answer is recorded: [MCP manifest](mcp-manifest.md).
+
 ### Scanning again after a change
 
 With `--cache-dir`, a scan keeps what it found and analyzes only what changed the

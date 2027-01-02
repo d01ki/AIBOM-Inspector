@@ -410,6 +410,33 @@ def test_repository_compare_says_what_agents_can_do() -> None:
     assert str(example) not in json.dumps(report)
 
 
+def _compare_examples(head: Path, base: Path) -> dict[str, Any]:
+    @contextmanager
+    def clone(_url: str, *, ref: str | None = None) -> Iterator[Path]:
+        yield head if ref == "head" else base
+
+    app = create_app()
+    app.dependency_overrides[get_cloner] = lambda: clone
+    body: dict[str, Any] = TestClient(app).post(
+        "/api/diff",
+        json={"repo_url": "https://github.com/o/r", "base_ref": "base", "head_ref": "head"},
+    ).json()
+    return body
+
+
+def test_repository_compare_includes_recorded_mcp_servers(tmp_path: Path) -> None:
+    example = PRIV.parent / "mcp-manifest"
+    body = _compare_examples(example / "candidate", example / "baseline")
+    assert body["components_identical"] is True
+    assert body["mcp"]["status"] == "changed"
+    assert str(example) not in json.dumps(body["mcp"])
+    assert _compare_examples(tmp_path, tmp_path)["mcp"]["status"] == "not_evaluated"
+    (tmp_path / "aibom-mcp.json").write_text("{", encoding="utf-8")
+    failed = _compare_examples(tmp_path, example / "baseline")["mcp"]
+    assert failed["status"] == "failed"
+    assert str(tmp_path) not in failed["reason"]
+
+
 def test_a_broken_manifest_is_not_reported_as_no_capability_change(tmp_path: Path) -> None:
     (tmp_path / "aibom-identity.yaml").write_text("agents: 3\n", encoding="utf-8")
 

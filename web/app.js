@@ -1635,7 +1635,8 @@ function renderCompare(body, demo) {
   $("pathChanges").querySelectorAll(".path-node").forEach((node) => {
     node.addEventListener("click", () => showNode(node));
   });
-  $("compareCapabilities").innerHTML = capabilityChangesHtml(body.capabilities);
+  $("compareCapabilities").innerHTML = toolChangesHtml(body.capabilities, CAPABILITY_VIEW);
+  $("compareMcp").innerHTML = toolChangesHtml(body.mcp, MCP_VIEW);
   const priv = body.agent_privileges;
   $("comparePrivileges").innerHTML = priv && priv.status === "evaluated"
     ? `<h3 class="subhead">Agent permission changes</h3>`
@@ -1655,15 +1656,24 @@ function renderCompare(body, demo) {
     + `${revisionLabel(drift.candidate_target)}.`, false);
 }
 
-const CAPABILITY_STATUS = {
+// What each tool does, on what, and whether a person is asked first.
+const CAPABILITY_VIEW = {
+  title: "What agents can do", id: "capabilityChanges", owner: "Agent → tool",
+  missing: "Not read in the candidate",
   no_change: "No agent capability changed.",
   no_change_found: "No capability change was found in what could be read.",
 };
+// What the recorded tools/list of each MCP server says (aibom-mcp.json).
+const MCP_VIEW = {
+  title: "MCP servers", id: "mcpChanges", owner: "Server → tool",
+  missing: "Not in the candidate's manifest",
+  no_change: "The recorded MCP servers did not change.",
+  no_change_found: "No MCP change was found in what was retrieved.",
+};
 
-// What each tool does, on what, and whether a person is asked first.
-function capabilityChangesHtml(report) {
-  if (!report) return "";
-  const head = `<h3 class="subhead">What agents can do</h3>`;
+function toolChangesHtml(report, view) {
+  if (!report || report.status === "not_evaluated") return "";
+  const head = `<h3 class="subhead">${view.title}</h3>`;
   if (report.status === "failed") {
     return head + `<p class="help">Not compared: ${esc(report.reason || "")}.</p>`;
   }
@@ -1671,21 +1681,23 @@ function capabilityChangesHtml(report) {
     ? items.map(item => `<code>${esc(item)}</code>`).join("<br>") : "—";
   const rows = (report.changes || []).map(change => {
     const cited = change.after_evidence.length ? change.after_evidence : change.before_evidence;
+    const owner = change.agent || change.server || "—";
     return `<tr><td>${sevTag(change.severity)}</td>`
       + `<td><strong>${esc(change.title)}</strong><br>${esc(change.description)}`
+      + (change.details || []).map(item => `<br><code>${esc(item)}</code>`).join("")
       + `${change.confirmed ? "" : `<br><span class="evidence-tag">review required</span>`}</td>`
-      + `<td>${esc(change.agent)}${change.tool ? ` → <code>${esc(change.tool)}</code>` : ""}</td>`
+      + `<td>${esc(owner)}${change.tool ? ` → <code>${esc(change.tool)}</code>` : ""}</td>`
       + `<td>${side(change.before)}</td><td>${side(change.after)}</td>`
       + `<td>${cited.map(item => esc(item.file + (item.line ? ":" + item.line
         : item.pointer ? "#" + item.pointer : ""))).join("<br>") || "—"}</td></tr>`;
   });
   const missing = (report.incomplete || []).length
-    ? `<p class="help">Not read in the candidate: ${esc(report.incomplete.join("; "))}.</p>` : "";
+    ? `<p class="help">${view.missing}: ${esc(report.incomplete.join("; "))}.</p>` : "";
   if (!rows.length) {
-    return head + `<p class="help">${CAPABILITY_STATUS[report.status] || ""}</p>` + missing;
+    return head + `<p class="help">${view[report.status] || ""}</p>` + missing;
   }
-  return head + `<div class="tablewrap"><table id="capabilityChanges"><thead><tr>`
-    + `<th>Severity</th><th>Change</th><th>Agent → tool</th><th>Before</th><th>After</th>`
+  return head + `<div class="tablewrap"><table id="${view.id}"><thead><tr>`
+    + `<th>Severity</th><th>Change</th><th>${view.owner}</th><th>Before</th><th>After</th>`
     + `<th>Evidence</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>` + missing;
 }
 

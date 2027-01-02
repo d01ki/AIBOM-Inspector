@@ -13,16 +13,19 @@ and content, so a second one counts as new.
 ## Entry points
 
 - CLI: `aibom diff <baseline> <candidate> [--fail-on SEV] [--fail-on-incomplete] [-o drift.json]
-  [--agent-privileges] [--capabilities]`, and `aibom demo` (the bundled 5-step talk demo).
+  [--agent-privileges] [--capabilities]
+  [--mcp-manifest f]`, `aibom mcp-diff <before.json> <after.json>`, and `aibom demo` (the bundled 5-step talk demo).
 - API: `POST /api/diff` (two refs of one repo), `POST /api/diff/demo`.
 - UI: the compare view and the hero demo buttons.
 
 ## Source
 
 `src/aibom/drift.py`, `src/aibom/capability.py` (one form for what agents can do),
-`src/aibom/capability_drift.py`, `src/aibom/demo.py`, the CLI `diff` and `demo` commands,
+`src/aibom/capability_drift.py`, `src/aibom/mcp_manifest.py` (recorded MCP servers, see
+[mcp-manifest.md](../mcp-manifest.md)), `src/aibom/demo.py`, the CLI `diff` and `demo` commands,
 and the fixtures `tests/fixtures/xfile-*`, `impact-demo*`, and
-`examples/trust-boundary-drift`, `examples/capability-drift`.
+`examples/trust-boundary-drift`, `examples/capability-drift`,
+`examples/mcp-manifest`.
 
 ## Depends on
 
@@ -55,6 +58,10 @@ written. An improvement whose evidence is in such a file carries
 With `--capabilities`, anything that one side could not read (a file, a tool list, a
 target, an approval setting) is `review_required` and never gates.
 
+An MCP server whose tools could not be retrieved is `review_required`, never a removal,
+and so is a manifest that only one side has. A malformed manifest, a credential-looking
+key, or a manifest on neither side exits 2; the message never repeats a value.
+
 ## Boundaries
 
 Comparing a revision with itself produces no changes. A rename or a line move
@@ -75,6 +82,8 @@ or another agent is still a new path. `potential` paths are capped at High.
 | `pytest tests/test_injection_paths.py` | a tool added to a chat agent gates, and the recommended fix does not |
 | `pytest tests/test_sdk_tools.py` | the SDK's own shell tool gates when it is added, not when it starts asking |
 | `pytest tests/test_capability_drift.py` | access, target and approval changes are separate; order is no change; missing evidence asks for a review |
+| `pytest tests/test_mcp_manifest.py` | key order and unordered arrays are no change, ordered ones are; a failed fetch removes nothing; texts and values stay out of the report |
+| smoke: `mcp-diff mcp-manifest/…` | changed, unavailable and reordered records exit 1, 0 and 0 |
 | smoke: `diff capability-drift/… --capabilities` | read to write gates, a tool list that cannot be read does not |
 | smoke: `diff xfile-py-baseline xfile-py-candidate --fail-on high` | the CLI gate fires (exit 1) |
 | smoke: `diff baseline baseline --fail-on high` | no false drift (exit 0) |
@@ -106,12 +115,14 @@ up by name (`other_sdk_tools`).
     "src/aibom/drift.py",
     "src/aibom/capability.py",
     "src/aibom/capability_drift.py",
+    "src/aibom/mcp_manifest.py",
     "src/aibom/demo.py",
     "src/aibom/cli.py",
     "tests/fixtures/xfile-*/**",
     "tests/fixtures/impact-demo*/**",
     "examples/trust-boundary-drift/**",
-    "examples/capability-drift/**"
+    "examples/capability-drift/**",
+    "examples/mcp-manifest/**"
   ],
   "tests": [
     "tests/test_drift.py",
@@ -122,7 +133,8 @@ up by name (`other_sdk_tools`).
     "tests/test_identity.py",
     "tests/test_injection_paths.py",
     "tests/test_sdk_tools.py",
-    "tests/test_capability_drift.py"
+    "tests/test_capability_drift.py",
+    "tests/test_mcp_manifest.py"
   ],
   "smoke": [
     {
@@ -154,6 +166,30 @@ up by name (`other_sdk_tools`).
               "examples/capability-drift/unreadable", "--capabilities", "--fail-on", "low"],
       "expect_exit": 0,
       "expect_output": "Agent capabilities need a review"
+    },
+    {
+      "name": "a changed MCP server gates although the code is the same",
+      "cmd": ["{py}", "-m", "aibom.cli", "diff", "examples/mcp-manifest/baseline",
+              "examples/mcp-manifest/candidate", "--mcp-manifest", "aibom-mcp.json",
+              "--fail-on", "high"],
+      "expect_exit": 1,
+      "expect_output": "annotation changed"
+    },
+    {
+      "name": "an MCP server that did not answer is no removal",
+      "cmd": ["{py}", "-m", "aibom.cli", "mcp-diff",
+              "examples/mcp-manifest/baseline/aibom-mcp.json",
+              "examples/mcp-manifest/unavailable/aibom-mcp.json", "--fail-on", "low"],
+      "expect_exit": 0,
+      "expect_output": "MCP servers need a review"
+    },
+    {
+      "name": "another order in an MCP manifest is no change",
+      "cmd": ["{py}", "-m", "aibom.cli", "mcp-diff",
+              "examples/mcp-manifest/baseline/aibom-mcp.json",
+              "examples/mcp-manifest/reordered/aibom-mcp.json", "--fail-on", "low"],
+      "expect_exit": 0,
+      "expect_output": "MCP servers unchanged"
     },
     {
       "name": "complete revisions pass the incomplete gate",

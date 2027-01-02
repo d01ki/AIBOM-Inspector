@@ -234,6 +234,9 @@ nothing itself, and turns what an analysis could not read into a `Gap`.
 `capability_drift.py` compares two such lists. New detectors extend the sources; only a
 new *kind* needs an entry in the translation tables.
 
+`mcp_manifest.py` stands beside both: it reads the recorded `tools/list` answers of
+`aibom-mcp.json` and compares two of them. Nothing in it comes from the scanned code.
+
 ## Backward-compatibility risks
 
 - JSON consumers using strict `additionalProperties: false` must allow the new

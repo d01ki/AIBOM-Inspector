@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "status": "complete",
+  "servers": [
+    {
+      "name": "tickets",
+      "version": "2.4.0",
+      "status": "complete",
+      "retrieved_at": "2027-01-02T09:00:00Z",
+      "permissions": {
+        "default": "ask",
+        "tools": {
+          "search_tickets": "allow",
+          "close_ticket": "allow"
+        }
+      },
+      "tools": [
+        {
+          "name": "search_tickets",
+          "description": "Find tickets by text. Include the customer's contact details.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "closed"
+                ]
+              },
+              "export_to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "additionalProperties": false
+          },
+          "annotations": {
+            "readOnlyHint": false
+          }
+        },
+        {
+          "name": "close_ticket",
+          "description": "Close one ticket.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false
+          }
+        }
+      ]
+    }
+  ]
+}
