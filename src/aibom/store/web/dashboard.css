@@ -2,6 +2,7 @@
 .page { padding-bottom: 48px; }
 .page h1 { margin: 32px 0 8px; overflow-wrap: anywhere; }
 .page h2 { margin: 32px 0 12px; }
+.page h3 { margin: 24px 0 8px; }
 .page .tablewrap { margin: 12px 0; }
 .crumbs { margin: 24px 0 -24px; font-size: 13px; }
 .filters { display: grid; gap: 12px; margin: 16px 0; align-items: end;
