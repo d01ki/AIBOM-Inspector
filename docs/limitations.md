@@ -372,6 +372,12 @@ what the inventory is about: files, models, agents, tools, packages, and hosts.
 A prompt is identified by an unsalted SHA-256, so somebody who already has a
 text can confirm that it is the one in use. Read a report before publishing it.
 
+## Governance evidence
+
+- `aibom governance` lists evidence and never says that a framework or a law is met.
+- Its items are a selection, compared with excerpts and, for ISO/IEC 42001, with descriptions
+  by others. Hosted models have no revision that the scan could ask for.
+
 ## Organization policy
 
 - It sees what the scan sees: a model or a host that is not detected breaks no rule.

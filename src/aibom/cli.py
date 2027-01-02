@@ -10,7 +10,7 @@ import json
 import os
 import sys
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 
@@ -54,6 +54,7 @@ from aibom.capability_drift import (
     compare_capabilities,
 )
 from aibom.change_graph import Revision
+from aibom.compliance.governance import governance_report, load_reviews
 from aibom.compliance.minimum_elements import (
     ElementOrigin,
     ElementStatus,
@@ -1262,6 +1263,74 @@ def policy_check(
     render_policy(console, result)
     if result.blocked:
         raise typer.Exit(code=1)
+
+
+@app.command("governance")
+def governance(
+    target: Annotated[Path, typer.Argument(help="Repository or source directory.")],
+    framework: Annotated[
+        str | None,
+        typer.Option("--framework", help="jp-ai-guidelines | nist-ai-rmf | iso-42001"),
+    ] = None,
+    reviews: Annotated[
+        Path | None,
+        typer.Option("--reviews", help="What people checked by hand (YAML or JSON)."),
+    ] = None,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write the result as JSON.")
+    ] = None,
+) -> None:
+    """List which evidence for AI governance frameworks exists, and which is missing.
+
+    Not an assessment: it never says that a framework or a law is met. Offline.
+    """
+    if not target.is_dir():
+        console.print(f"[red]error:[/red] no such directory: {escape(str(target))}")
+        raise typer.Exit(code=2)
+    try:
+        today = datetime.now(timezone.utc).date()
+        stated = None if reviews is None else load_reviews(reviews, today)
+        manifest = load_data_manifest(target, DEFAULT_DATA_MANIFEST)
+        scan = run_scan(target)
+        agents: AgentSecurityReport | str
+        try:
+            agents = analyze_agents(target, scan.inventory, display_target=target.name)
+        except (InputError, FileNotFoundError) as exc:
+            agents = str(exc)
+        report = governance_report(
+            scan, data_flows(scan, agents, manifest, target), stated, framework)
+    except (InputError, FileNotFoundError) as exc:
+        console.print(f"[red]error:[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=2) from None
+    if output is not None:
+        _write_or_exit(output, report.model_dump_json(indent=2), "Governance evidence")
+
+    def line(text: str, indent: int = 0) -> None:
+        console.print(" " * indent + escape(text), soft_wrap=True, highlight=False)
+
+    line(report.notice)
+    for item in report.frameworks:
+        line("")
+        line(f"{item.title}, version {item.version}; items checked on {report.checked_on}")
+        line(item.url)
+        if item.note:
+            line(item.note)
+        for result in report.controls:
+            if result.control.framework != item.id:
+                continue
+            line(f"{result.control.id}  {result.control.topic}", 2)
+            line(f"by scan: {', '.join(result.control.checks) or 'nothing'}"
+                 f"  (item seen in: {result.control.basis.replace('_', ' ')})", 6)
+            for check in result.checks:
+                line(f"{check.state.replace('_', ' ')}: {check.detail}", 8)
+            if result.review:
+                line(f"{result.state.replace('_', ' ')}: {result.review.reviewer}, "
+                     f"{result.review.reviewed_on}, version {result.review.framework_version}: "
+                     f"{result.review.evidence}", 6)
+            else:
+                line("checked by hand by: nobody", 6)
+            for text in result.missing:
+                line(f"missing  {text}", 6)
 
 
 @app.command("affected")

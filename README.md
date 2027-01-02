@@ -142,6 +142,7 @@ For a Python installation, run `pip install -e ".[server]"`, then
   [Detection methodology](docs/detection-methodology.md) ·
   [Agent privilege drift](docs/agent-privilege-drift.md) ·
   [MCP manifest](docs/mcp-manifest.md) ·
+  [Governance evidence](docs/governance.md) ·
   [Organization policy](docs/policy.md) ·
   [Result store](docs/store.md)
 - [Benchmark](docs/benchmark-methodology.md): 20 pinned public repositories,
