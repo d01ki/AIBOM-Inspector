@@ -118,6 +118,7 @@ up by name (`other_sdk_tools`).
   "id": "drift",
   "paths": [
     "src/aibom/drift.py",
+    "src/aibom/source_changes.py",
     "src/aibom/capability.py",
     "src/aibom/capability_drift.py",
     "src/aibom/mcp_manifest.py",
@@ -132,6 +133,7 @@ up by name (`other_sdk_tools`).
   ],
   "tests": [
     "tests/test_drift.py",
+    "tests/test_source_changes.py",
     "tests/test_drift_identical_bom.py",
     "tests/test_silent_misses.py",
     "tests/test_diff_analysis_quality.py",

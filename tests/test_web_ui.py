@@ -19,7 +19,7 @@ import pytest
 
 WEB = Path(__file__).resolve().parents[1] / "web"
 # The page is markup + one stylesheet + one script, served side by side.
-PARTS = ("index.html", "app.css", "app.js")
+PARTS = ("index.html", "fonts.css", "app.css", "app.js")
 
 
 @pytest.fixture(scope="module")
@@ -96,8 +96,8 @@ def test_revision_comparison_is_its_own_view(page: str) -> None:
 
 
 def test_demos_are_labelled_and_never_claim_to_verify_user_code(page: str) -> None:
-    assert "Examples with bundled data" in page and "demo-badge" in page
-    assert "Bundled fixed revision" in page
+    assert "Bundled demo" in page and "Bundled sample" in page
+    assert "bundled fixed revision" in page
     assert "gates CI" not in page, "say what fails CI (--fail-on), not that the demo gates it"
     assert "Same AIBOM" not in page
     assert "Compared components identical" in page
@@ -110,12 +110,51 @@ def test_the_page_can_be_pointed_at_a_backend(page: str) -> None:
     assert "/api/health" in page
 
 
-def test_findings_lead_and_the_score_is_secondary(page: str) -> None:
+def test_the_page_offers_one_demo(page: str) -> None:
+    """Five demos competed; the other fixtures stay reachable for the browser checks only."""
+    markup = (WEB / "index.html").read_text(encoding="utf-8")
+    buttons = re.findall(r"<button[^>]*>(.*?)</button>", markup, re.S)
+    assert [b for b in buttons if "demo" in b.lower() or "sample" in b.lower()] == [
+        b for b in buttons if "Explore demo" in b
+    ]
+    assert markup.count('id="exploreDemo"') == 1
+    assert "Same inventory. New attack path." in markup
+    assert "const DEMO_LINKS = {" in page
+
+
+def test_the_style_is_monochrome_local_and_flat(page: str) -> None:
+    css = "".join((WEB / name).read_text(encoding="utf-8") for name in ("fonts.css", "app.css"))
+    assert not re.search(r"gradient|box-shadow: (?!none)|backdrop-filter|@import|https?:", css)
+    for token in ("--bg: #ffffff", "--surface: #fafafa", "--surface-2: #f5f5f5",
+                  "--border: #e5e5e5", "--border-strong: #d4d4d4", "--primary: #171717",
+                  "--text-2: #525252", "--muted: #737373", "--crit: #dc2626", "--warn: #d97706",
+                  "--ok: #16a34a", "--page-width: 1200px"):
+        assert token in css, token
+    defined = set(re.findall(r"(--[a-z0-9-]+):", css + page))
+    shared = (WEB.parent / "src/aibom/store/web/dashboard.css").read_text(encoding="utf-8")
+    assert set(re.findall(r"var\((--[a-z0-9-]+)\)", css + shared)) <= defined
+    for font in re.findall(r'url\("([^"]+)"\)', css):
+        assert (WEB / font).is_file(), font
+    markup = (WEB / "index.html").read_text(encoding="utf-8")
+    assert not re.search(r'<(?:link|script|img)[^>]*(?:href|src)="https?:', markup)
+
+
+def test_every_icon_in_use_is_in_the_sprite(page: str) -> None:
+    defined = set(re.findall(r'<symbol id="i-([\w-]+)"', page))
+    used = set(re.findall(r'href="#i-([\w-]+)"', page)) | set(re.findall(r'icon\("([\w-]+)"', page))
+    roles = re.search(r"const ROLE_ICON = \{(.*?)\};", page, re.S)
+    types = re.search(r"const TYPE_ICON = new Set\(\[(.*?)\]\)", page, re.S)
+    assert roles and types
+    used |= set(re.findall(r'"([\w-]+)"', roles.group(1) + types.group(1)))
+    assert used and used <= defined, used - defined
+
+
+def test_the_map_leads_and_the_score_is_secondary(page: str) -> None:
     """The headline comes from the worst finding (API `headline`), not the grade (#36)."""
     tabs = re.findall(r'class="result-tab" data-tab="(\w+)"', page)
-    assert tabs[0] == "findings"
+    assert tabs[:4] == ["graph", "inventory", "findings", "deps"]
     assert {"deps", "graph", "agent", "inventory", "compliance"} <= set(tabs)
-    assert 'selectTab((d.findings || []).length ? "findings" : "deps")' in page
+    assert 'selectTab("graph")' in page
     assert "d.headline" in page
     # The hygiene score lives in a collapsed, explicitly secondary disclosure.
     assert '<details class="disclosure score-box" id="overview">' in page
@@ -197,11 +236,11 @@ def test_links_built_from_response_data_are_limited_to_http() -> None:
 def test_the_page_leads_with_attack_paths_and_security_drift(page: str) -> None:
     """The product is positioned on trust boundaries, attack paths and drift."""
     markup = (WEB / "index.html").read_text(encoding="utf-8")
-    for step in ("Discover AI components", "Map trust boundaries",
-                 "Identify attack paths", "Detect security drift"):
-        assert step in markup, step
-    assert 'data-view-link="compare">Security drift' in markup
-    assert '<h1 id="compare-title">Security drift detection</h1>' in markup
+    assert 'data-view-link="compare">Security Drift' in markup
+    assert '<h1 id="compare-title">Security drift</h1>' in markup
+    assert "Detect security risks introduced between two revisions." in markup
+    for metric in ("Attack paths", "New attack paths", "Component changes", "Permission changes"):
+        assert f'"{metric}"' in page, metric
     # The summary counts trust boundaries from the analyzer's paths, and never
     # counts the "unknown" placeholder as one.
     assert "function trustBoundaries(graph)" in page
