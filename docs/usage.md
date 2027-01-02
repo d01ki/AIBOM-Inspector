@@ -402,6 +402,44 @@ file that was analyzed is `unknown`, not incomplete, and never fails this gate.
 Test, example and docs files, `*.min.js`, `*.d.ts` and ignored directories are
 not counted.
 
+### Scanning again after a change
+
+With `--cache-dir`, a scan keeps what it found and analyzes only what changed the
+next time. The report is the same as without it, except for `stats.cache`, which
+says how many files were reused.
+
+```bash
+aibom scan . --cache-dir ~/.cache/aibom
+aibom diff ./before ./after --cache-dir ~/.cache/aibom
+```
+
+```text
+Cache: 836 file(s) reused, 4 analyzed
+```
+
+A file is analyzed again when any of these changed:
+
+- the file itself, or its path;
+- a file it imports or that imports it, over any number of steps, or what one of
+  those imports resolves to (`tsconfig.json` included);
+- the set of disabled detectors;
+- any code of this tool, the Python version, or pydantic.
+
+Manifests, lockfiles, risk rules, `--min-confidence` and `--ignore-rule` are never
+taken from the cache. Agent identity analysis (`--identity-manifest`,
+`--agent-privileges`) does not use it.
+
+Without the option nothing is stored. The directory must be outside of what is
+scanned (exit code 2 otherwise), because whoever can write to it can hide a
+finding: in CI, do not restore a cache that an untrusted pull request could have
+saved. It holds component and import names, relative paths, hashes and the redacted
+evidence of a report, but no source or prompt text. Entries unused for 30 days
+are deleted; the file `aibom-scan-cache.sqlite` can be deleted at any time.
+
+On the 840 files of `python -m benchmark.performance.measure` a repeated scan took
+0.75 s instead of 2.71 s, and the first scan with a cache 2.86 s
+([conditions](../benchmark/reports/performance-latest.md)).
+
 ### Configuration (organization policy as code)
 
 Scan defaults are read from `aibom.toml` at the target root, or from

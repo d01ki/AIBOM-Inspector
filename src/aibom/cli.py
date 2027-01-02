@@ -31,6 +31,7 @@ from aibom.agent_security.scenario import (
     scenario_root,
     write_artifacts,
 )
+from aibom.cache import CacheLocationError, ScanCache
 from aibom.compliance.minimum_elements import (
     ElementOrigin,
     ElementStatus,
@@ -172,6 +173,14 @@ def scan(
             "--vulns/--no-vulns",
             help="Map pinned dependencies to known vulnerabilities via OSV (network). "
             "Defaults to following --resolve.",
+        ),
+    ] = None,
+    cache_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--cache-dir",
+            help="Keep results in this directory and reuse them for unchanged files. "
+            "Must be outside of what is scanned.",
         ),
     ] = None,
     hf_cache: Annotated[
@@ -341,6 +350,8 @@ def scan(
     use_lockfiles = lockfiles if lockfiles is not None else config.lockfiles
     sbom_context = _sbom_context(config, sbom_author, sbom_supplier, sbom_lifecycle)
 
+    cache = _open_cache(cache_dir, [] if is_url else [local_path])
+
     def _scan(path: Path, display: str | None = None) -> ScanResult:
         return run_scan(
             path,
@@ -352,6 +363,7 @@ def scan(
             ignore_rules=ignore_rules,
             display_target=display,
             lockfiles=use_lockfiles,
+            cache=cache,
         )
 
     if is_url:
@@ -368,6 +380,7 @@ def scan(
             raise typer.Exit(code=2) from None
     else:
         result = _scan(local_path)
+    _close_cache(cache)
     inventory, findings, score = result.inventory, result.findings, result.score
     agent_report = None
     if identity_manifest is not None or agent_registry is not None:
@@ -399,6 +412,11 @@ def scan(
             f"[dim]Read {st.files_scanned} files ({st.bytes_scanned // 1024} KB) "
             f"in {st.duration_ms} ms{manifests}[/dim]"
         )
+        if st.cache is not None:
+            console.print(
+                f"[dim]Cache: {st.cache.files_reused} file(s) reused, "
+                f"{st.cache.files_analyzed} analyzed[/dim]"
+            )
         if st.coverage is not None and st.coverage.rows:
             _render_coverage(st.coverage)
         for label, files in (
@@ -752,6 +770,28 @@ def _five_step_demo(language: str, baseline: Path, candidate: Path) -> None:
     )
 
 
+def _open_cache(directory: Path | None, targets: list[Path]) -> ScanCache | None:
+    if directory is None:
+        return None
+    try:
+        return ScanCache(directory, targets=targets)
+    except CacheLocationError as exc:
+        console.print(f"[red]error:[/red] {exc}")
+        raise typer.Exit(code=2) from None
+
+
+def _close_cache(cache: ScanCache | None) -> None:
+    if cache is None:
+        return
+    cache.close()
+    if cache.error is not None:
+        console.print(
+            f"[yellow]The scan cache could not be used:[/yellow] {escape(cache.error)}. "
+            "The result is complete; delete the cache file if this repeats.",
+            soft_wrap=True,
+        )
+
+
 def _prompt_for_target() -> str:
     """Guided entry: ask what to scan when no TARGET argument was given."""
     if not _stdin_is_tty():
@@ -841,6 +881,14 @@ def diff_scans(
             help="Apply the same evidence-confidence floor to both scans.",
         ),
     ] = 0.0,
+    cache_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--cache-dir",
+            help="Keep results in this directory and reuse them for unchanged files. "
+            "Must be outside of what is scanned.",
+        ),
+    ] = None,
     quiet: Annotated[
         bool,
         typer.Option("--quiet", "-q", help="Suppress the drift summary table."),
@@ -891,8 +939,10 @@ def diff_scans(
         raise typer.Exit(code=2)
 
     threshold = _parse_severity(fail_on)
-    baseline_result = run_scan(baseline, min_confidence=min_confidence)
-    candidate_result = run_scan(candidate, min_confidence=min_confidence)
+    cache = _open_cache(cache_dir, [baseline, candidate])
+    baseline_result = run_scan(baseline, min_confidence=min_confidence, cache=cache)
+    candidate_result = run_scan(candidate, min_confidence=min_confidence, cache=cache)
+    _close_cache(cache)
     report = compare_scan_results(baseline_result, candidate_result)
     privilege_report = None
     if agent_privileges:

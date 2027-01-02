@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aibom import __version__
+from aibom.cache import ScanCache
 from aibom.collectors.dependencies import DependencyCollector
 from aibom.collectors.lockfiles import LockfileCollector
 from aibom.collectors.repo import RepoCollector
@@ -55,6 +56,7 @@ def run_scan(
     lockfiles: bool = True,
     ref: str | None = None,
     progress: Callable[[str], None] | None = None,
+    cache: ScanCache | None = None,
 ) -> ScanResult:
     """Statically scan ``target`` and evaluate risk.
 
@@ -73,6 +75,8 @@ def run_scan(
     ``lockfiles``, ``link``, ``resolve``, ``risk``, ``vulns``); skipped stages
     are not reported. An exception it raises stops the scan, which is how a
     caller cancels between stages.
+    ``cache`` reuses what earlier scans found in unchanged files. The result is
+    the same as without it, but for ``stats.cache``.
     """
     report = progress or (lambda _stage: None)
     if vulns is None:
@@ -93,7 +97,7 @@ def run_scan(
         )
     )
     report("collect")
-    RepoCollector(target, disabled_detectors=disabled_detectors).collect(inventory)
+    RepoCollector(target, disabled_detectors=disabled_detectors, cache=cache).collect(inventory)
     inventory.stats.coverage = analysis_coverage(inventory)
     DependencyCollector(target).collect(inventory)
     if lockfiles:

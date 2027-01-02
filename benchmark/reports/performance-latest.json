@@ -1,0 +1,103 @@
+{
+  "conditions": {
+    "python": "3.12.3",
+    "system": "Linux x86_64",
+    "cpus": 4,
+    "repeat": 5,
+    "project_digest": "30da2bffa384ed01b1a90dceb0be0f330d73b3ccb7e9a6c59529d3c428d1033d",
+    "files": 840,
+    "bytes": 1178250,
+    "entities": 512,
+    "files_not_analyzed": 0,
+    "units": 40
+  },
+  "runs": {
+    "without a cache": {
+      "seconds": 2.713,
+      "seconds_range": [
+        2.607,
+        2.826
+      ],
+      "stages": {
+        "collect": 2.441,
+        "lockfiles": 0.134,
+        "link": 0.075,
+        "risk": 0.045
+      },
+      "peak_mb": 129.4,
+      "files": 840,
+      "reused": 0
+    },
+    "empty cache": {
+      "seconds": 2.857,
+      "seconds_range": [
+        2.815,
+        2.999
+      ],
+      "stages": {
+        "collect": 2.591,
+        "lockfiles": 0.139,
+        "link": 0.075,
+        "risk": 0.045
+      },
+      "peak_mb": 135.5,
+      "files": 840,
+      "reused": 0
+    },
+    "nothing changed": {
+      "seconds": 0.752,
+      "seconds_range": [
+        0.751,
+        0.977
+      ],
+      "stages": {
+        "collect": 0.493,
+        "lockfiles": 0.138,
+        "link": 0.076,
+        "risk": 0.046
+      },
+      "peak_mb": 60.7,
+      "files": 840,
+      "reused": 840
+    },
+    "one file changed, imported by none": {
+      "seconds": 0.772,
+      "seconds_range": [
+        0.767,
+        0.838
+      ],
+      "stages": {
+        "collect": 0.504,
+        "lockfiles": 0.146,
+        "link": 0.075,
+        "risk": 0.046
+      },
+      "peak_mb": 60.9,
+      "files": 840,
+      "reused": 839
+    },
+    "one file changed, in a group of 4": {
+      "seconds": 0.79,
+      "seconds_range": [
+        0.769,
+        0.96
+      ],
+      "stages": {
+        "collect": 0.528,
+        "lockfiles": 0.143,
+        "link": 0.076,
+        "risk": 0.048
+      },
+      "peak_mb": 60.7,
+      "files": 840,
+      "reused": 836
+    }
+  },
+  "same_result": {
+    "empty cache": true,
+    "nothing changed": true,
+    "one file changed, imported by none": true,
+    "one file changed, in a group of 4": true
+  },
+  "cache_bytes": 2838528
+}

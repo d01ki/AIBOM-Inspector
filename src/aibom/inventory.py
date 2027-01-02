@@ -88,6 +88,13 @@ class VulnLookup(BaseModel):
     errors: list[str] = Field(default_factory=list)
 
 
+class CacheUse(BaseModel):
+    """How much of this scan was known from an earlier one."""
+
+    files_reused: int = Field(default=0, description="Files read, but not analyzed again.")
+    files_analyzed: int = 0
+
+
 class ScanStats(BaseModel):
     """What the scan actually did — proof of work for the UI and reports.
 
@@ -134,6 +141,9 @@ class ScanStats(BaseModel):
     coverage: AnalysisCoverage | None = Field(
         default=None,
         description="Source files by language and feature; null before it was recorded.",
+    )
+    cache: CacheUse | None = Field(
+        default=None, description="Null for a scan without a cache, which is the default."
     )
     vuln_lookup: VulnLookup = Field(default_factory=VulnLookup)
     lockfiles_unparsed: list[str] = Field(

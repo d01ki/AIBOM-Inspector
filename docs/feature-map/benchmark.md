@@ -12,8 +12,8 @@ See [benchmark-methodology.md](../benchmark-methodology.md).
 
 `python -m benchmark.evaluate`, `python -m benchmark.agent_security.evaluate`,
 and `python -m benchmark.competitors.compare` (they need `benchmark/checkouts/`,
-cloned per `benchmark/repos.yaml`). `python -m benchmark.paths.evaluate` needs
-nothing but the checked-in cases.
+cloned per `benchmark/repos.yaml`). `python -m benchmark.paths.evaluate` and
+`python -m benchmark.performance.measure` need nothing but checked-in files.
 
 ## Source
 
@@ -79,6 +79,13 @@ Rerun the benchmark before quoting them.
       "cmd": ["{py}", "-m", "benchmark.paths.evaluate", "--out", "{out}/paths"],
       "expect_exit": 0,
       "expect_files": ["{out}/paths.json", "{out}/paths.md"]
+    },
+    {
+      "name": "time and memory of a small project, and equal results with a cache",
+      "cmd": ["{py}", "-m", "benchmark.performance.measure", "--units", "2", "--repeat", "1",
+              "--out", "{out}/performance"],
+      "expect_exit": 0,
+      "expect_files": ["{out}/performance.json", "{out}/performance.md"]
     },
     {
       "name": "a frozen first run is not overwritten",

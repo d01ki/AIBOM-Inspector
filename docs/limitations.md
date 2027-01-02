@@ -297,3 +297,14 @@ words that is not assigned to a prompt-like name. Names are kept, since they are
 what the inventory is about: files, models, agents, tools, packages, and hosts.
 A prompt is identified by an unsalted SHA-256, so somebody who already has a
 text can confirm that it is the one in use. Read a report before publishing it.
+
+## Scan cache
+
+- Every file is still read, to see whether it changed, and components are still
+  merged and linked again. A repeated scan is faster, not free.
+- Files that import each other form one group, and a change in one of them
+  analyzes all of them again. In a project where everything is connected, a
+  change to any source file costs nearly as much as a full scan.
+- Entries are protected against damage by a checksum, not against someone who can
+  write to the directory.
+- The web API and agent identity analysis do not use the cache.

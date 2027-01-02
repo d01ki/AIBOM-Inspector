@@ -24,6 +24,7 @@ evaluates the deterministic risk rules and score. It reads the scanned code but
 `model_facts.py`, `prompts.py`, `policy.py`, `inventory.py`,
 `tools.py`, `exposure.py`, `impact.py`, `spdx.py`, `collectors/repo.py`,
 `collectors/walk.py` (the one repository walk every collector shares),
+`cache.py` and `collectors/incremental.py` (results kept for `--cache-dir`),
 `collectors/base.py`, `detectors/**`, `models/**`, `risk/**`.
 
 ## Depends on
@@ -52,6 +53,9 @@ Nothing upstream. Every other feature consumes its `ScanResult`.
 
 ## Boundaries
 
+- `--cache-dir` must not change a result. What a cached result depends on is in
+  its key (`collectors/incremental.py`); a detector that looks at anything else,
+  such as another file it does not import, needs that added there.
 - Files over the size cap are skipped and listed in `stats.skipped_files`.
   Ignored directories (`node_modules`,
   `.venv`, …) are not walked.
@@ -71,6 +75,7 @@ Nothing upstream. Every other feature consumes its `ScanResult`.
 | detector, collector, and risk tests (listed below) | detection precision and recall on the fixtures, the rule mapping, and the score |
 | `aibom scan tests/fixtures/vulnerable-ai-app -q -o …` | the end-to-end CLI writes an inventory (exit 0) |
 | `aibom scan … --fail-on high` | the CI gate exits 1 on high findings |
+| `pytest tests/test_scan_cache.py` | a cached scan equals a full one after each kind of change |
 | `aibom scan tests/fixtures/does-not-exist` | a clean error and exit 2, not a traceback |
 
 ## Expected results
@@ -112,6 +117,12 @@ Command lines, exit codes, stdout and stderr logs, and `inv.json`.
   root (`tests/test_walk.py`; the junction case runs on Windows, the symlink
   cases on Linux CI). Server clones were never exposed: git runs with
   `core.symlinks=false`.
+- A cached scan that knows less than a full one. With only the changed files in
+  the `ProjectIndex`, a name that two files share looked unique, and an import
+  was followed that a full scan leaves alone
+  (`test_a_partial_analysis_still_knows_that_a_name_is_ambiguous`).
+- A damaged cache entry `{}` read as "nothing found in this file". Entries have a
+  checksum (`test_a_damaged_entry_is_analyzed_again`).
 - Scan time. A repository of generated JSX (gemini-chatbot's 30 KB
   `icons.tsx`) took 16 s, and doubled per component: every `(` was tried as an
   arrow parameter list that ran past its `)`. The parser now tries only a `(`
@@ -134,6 +145,7 @@ Command lines, exit codes, stdout and stderr logs, and `inv.json`.
     "src/aibom/__init__.py",
     "src/aibom/py.typed",
     "src/aibom/service.py",
+    "src/aibom/cache.py",
     "src/aibom/cli.py",
     "src/aibom/config.py",
     "src/aibom/coverage.py",
@@ -149,6 +161,7 @@ Command lines, exit codes, stdout and stderr logs, and `inv.json`.
     "src/aibom/provenance.py",
     "src/aibom/collectors/__init__.py",
     "src/aibom/collectors/base.py",
+    "src/aibom/collectors/incremental.py",
     "src/aibom/collectors/repo.py",
     "src/aibom/collectors/walk.py",
     "src/aibom/detectors/**",
@@ -182,6 +195,7 @@ Command lines, exit codes, stdout and stderr logs, and `inv.json`.
     "tests/test_surface_rules.py",
     "tests/test_scoring_report.py",
     "tests/test_scan_stats.py",
+    "tests/test_scan_cache.py",
     "tests/test_analysis_coverage.py",
     "tests/test_identity.py",
     "tests/test_model_facts.py",
@@ -212,6 +226,27 @@ Command lines, exit codes, stdout and stderr logs, and `inv.json`.
       "cmd": ["{py}", "-m", "aibom.cli", "scan", "tests/fixtures/does-not-exist", "-q"],
       "expect_exit": 2,
       "expect_output": "target does not exist"
+    },
+    {
+      "name": "first scan with a cache",
+      "cmd": ["{py}", "-m", "aibom.cli", "scan", "tests/fixtures/xfile-py-candidate",
+              "--cache-dir", "{out}/cache"],
+      "expect_exit": 0,
+      "expect_output": "Cache: 0 file(s) reused, 5 analyzed"
+    },
+    {
+      "name": "second scan reuses it",
+      "cmd": ["{py}", "-m", "aibom.cli", "scan", "tests/fixtures/xfile-py-candidate",
+              "--cache-dir", "{out}/cache"],
+      "expect_exit": 0,
+      "expect_output": "Cache: 5 file(s) reused, 0 analyzed"
+    },
+    {
+      "name": "a cache inside the target is refused",
+      "cmd": ["{py}", "-m", "aibom.cli", "scan", "tests/fixtures/xfile-py-candidate",
+              "--cache-dir", "tests/fixtures/xfile-py-candidate/cache"],
+      "expect_exit": 2,
+      "expect_output": "outside the scanned directory"
     },
     {
       "name": "pattern-only languages show no path analysis",
