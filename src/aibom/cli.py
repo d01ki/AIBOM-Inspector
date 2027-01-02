@@ -100,6 +100,7 @@ from aibom.redaction import redact_secrets
 from aibom.report.html import render_html
 from aibom.risk.scoring import headline
 from aibom.service import ScanResult, run_scan
+from aibom.store.commands import store_app
 
 
 def _make_output_encode_safe() -> None:
@@ -124,6 +125,7 @@ app = typer.Typer(
     help="AIBOM Inspector - discover & inventory AI supply chains (static, evidence-backed). "
     "Run with no arguments on a terminal for a guided menu.",
 )
+app.add_typer(store_app, name="store")
 console = Console()
 
 _TYPE_STYLE = {
@@ -232,6 +234,13 @@ def scan(
             help="Write findings as SARIF 2.1.0 (GitHub Code Scanning) to this path.",
         ),
     ] = None,
+    with_findings: Annotated[
+        bool,
+        typer.Option(
+            "--with-findings",
+            help="Adds 'findings' to --output, for example for `aibom store push`.",
+        ),
+    ] = False,
     fail_on: Annotated[
         str | None,
         typer.Option(
@@ -488,10 +497,13 @@ def scan(
 
     if output is not None:
         payload = inventory.model_dump_json(indent=2)
-        if agent_report is not None:
+        if agent_report is not None or with_findings:
             # Additive namespace: every existing inventory key stays as before.
             merged = json.loads(payload)
-            merged["agent_security"] = agent_report.model_dump(mode="json")
+            if agent_report is not None:
+                merged["agent_security"] = agent_report.model_dump(mode="json")
+            if with_findings:
+                merged["findings"] = [finding.model_dump(mode="json") for finding in findings]
             payload = json.dumps(merged, indent=2, ensure_ascii=False)
         _write_or_exit(output, payload, "inventory")
 

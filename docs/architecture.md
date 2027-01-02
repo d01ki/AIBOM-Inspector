@@ -94,6 +94,22 @@ published references keep their value. Drift matches prompts by the same order
 keeps two providers' components of one name apart; a provider that the pattern
 layer only inferred from the name never causes a split.
 
+## Result store
+
+`aibom.store` keeps results in PostgreSQL. It is optional: only `aibom store` uses it, and
+the driver is imported on first use. It takes the JSON of `aibom scan -o`, so it has no
+judgement of its own.
+
+- `database.py` connects, migrates (`migrations/NNNN_name.sql`, in order, each in one
+  transaction, never edited after release) and manages organizations.
+- `results.py` has `OrgStore`, the only way to the results. It opens one organization.
+- PostgreSQL decides what a login may see, by row-level security and by grants without
+  UPDATE and DELETE. Each key and each reference contains the organization.
+- A result is one `runs` row and one composition (`snapshots` and the tables below it),
+  which every run with the same `snapshot_id` shares.
+
+The web API does not read or write the store, because it does not know who is asking.
+
 ## Detector boundary
 
 `Detector` implementations receive an immutable `ScanContext` and emit

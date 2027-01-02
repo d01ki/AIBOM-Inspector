@@ -372,6 +372,18 @@ what the inventory is about: files, models, agents, tools, packages, and hosts.
 A prompt is identified by an unsalted SHA-256, so somebody who already has a
 text can confirm that it is the one in use. Read a report before publishing it.
 
+## Result store
+
+- It knows database logins, not people. Who has the password of a login is that login.
+- An owner of the tables, a superuser and a login with `BYPASSRLS` are not stopped by
+  the separation of organizations: they can change the policy.
+- A member with the right to add results can add a result that no scan produced. The ids
+  are computed from the content, and nothing proves where the content comes from.
+- "The state at a time" is the latest *scan* up to then, by the clock of the machine that
+  scanned. An incomplete scan counts as well and is marked as such.
+- Results stay until an administrator removes them; there is no command for it yet.
+- File names, component names and redacted code lines are stored, see above.
+
 ## Scan cache
 
 - Every file is still read, to see whether it changed, and components are still

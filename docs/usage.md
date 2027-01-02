@@ -248,6 +248,17 @@ aibom scan ./app --identity-manifest aibom-identity.yaml -o inv.json  # adds "ag
 aibom scan --help   # everything else: confidence filter, detector/rule control, HF cache
 ```
 
+### Keep results in a database
+
+Optional, and described in [store.md](store.md):
+
+```bash
+aibom scan ./app --with-findings -o result.json
+aibom store push result.json --org acme --project shop
+```
+
+`--with-findings` adds the list `findings` to the JSON; without it the file is as before.
+
 ### Ids for comparing and storing results
 
 Every id answers one question. They are in `-o inv.json`;

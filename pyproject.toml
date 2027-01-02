@@ -33,6 +33,10 @@ server = [
     "fastapi>=0.110",
     "uvicorn>=0.29",
 ]
+# Only for `aibom store`; everything else works without a database.
+db = [
+    "psycopg[binary]>=3.1",
+]
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
@@ -45,6 +49,7 @@ dev = [
     # httpx stays for older Starlette and for Python 3.10 (httpx2 needs 3.11+).
     "httpx2>=2.18; python_version >= '3.11'",
     "cyclonedx-python-lib[validation]>=8",
+    "psycopg[binary]>=3.1",
 ]
 
 [project.scripts]
