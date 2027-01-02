@@ -94,6 +94,41 @@ published references keep their value. Drift matches prompts by the same order
 keeps two providers' components of one name apart; a provider that the pattern
 layer only inferred from the name never causes a split.
 
+## Organization policy
+
+`org_policy.evaluate` applies the rules of an organization to the results above and detects
+nothing itself. It takes the policy of the organization and the `[policy]` of the repository
+as two separate inputs, so that the second can only add. See [policy.md](policy.md).
+
+## BOM import
+
+`bom_import.py` reads a CycloneDX document into an inventory of its own, which stays apart from
+the results of a scan. `bom_signature.py` says whether the caller's key made its signature. What
+was not read from the document is reported as lost. See [bom-import.md](bom-import.md).
+
+## Result store
+
+`aibom.store` keeps results in PostgreSQL. It is optional: only `aibom store` uses it, and
+the driver is imported on first use. It takes the JSON of `aibom scan -o`, so it has no
+judgement of its own.
+
+- `database.py` connects, migrates (`migrations/NNNN_name.sql`, in order, each in one
+  transaction, never edited after release) and manages organizations.
+- `results.py` has `OrgStore`, the only way to the results. It opens one organization.
+- PostgreSQL decides what a login may see, by row-level security and by grants without
+  UPDATE and DELETE. Each key and each reference contains the organization.
+- A result is one `runs` row and one composition (`snapshots` and the tables below it),
+  which every run with the same `snapshot_id` shares.
+
+- `jobs.py` is the queue, a table: `SKIP LOCKED` gives a job to one worker, and a lease
+  that is checked in the transaction of the result keeps a lost worker from storing.
+- `worker.py` starts `scan_process.py` for each job, which calls the same `run_scan`.
+- `finding_history.py` follows each finding over the runs, by the key that `drift.py` uses.
+  `overview.py` has the queries; `dashboard.py` shows them on the loopback address.
+- `prune()` in the database is the only way to delete, by the period of the owner.
+
+The web API does not read or write the store, because it does not know who is asking.
+
 ## Detector boundary
 
 `Detector` implementations receive an immutable `ScanContext` and emit

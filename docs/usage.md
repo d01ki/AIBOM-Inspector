@@ -248,6 +248,30 @@ aibom scan ./app --identity-manifest aibom-identity.yaml -o inv.json  # adds "ag
 aibom scan --help   # everything else: confidence filter, detector/rule control, HF cache
 ```
 
+### Read the BOM of somebody else
+
+```bash
+pip install "aibom[sbom]"
+aibom import-bom vendor.cdx.json --key vendor.pub.pem   # valid? signed by whom? what is lost?
+```
+
+See [bom-import.md](bom-import.md).
+
+### Keep results in a database
+
+Optional, and described in [store.md](store.md):
+
+```bash
+aibom scan ./app --with-findings -o result.json
+aibom store push result.json --org acme --project shop
+```
+
+`--with-findings` adds the list `findings` to the JSON, and `agent_security`: what the agents
+may do, with the permissions of `aibom-identity.yaml` if there is one. Without it the file is
+as before.
+`stats.settings` names what the scan left out: ignored rules, disabled detectors, the
+confidence limit, and lockfiles.
+
 ### Ids for comparing and storing results
 
 Every id answers one question. They are in `-o inv.json`;
@@ -601,6 +625,9 @@ Detector IDs: `python.openai.ast`, `python.anthropic.ast`,
 Suppressed rules are excluded from the findings, the security score, and the
 `--fail-on` gate. The web API never applies a scanned repository's own config —
 a third-party repo can't silence its own findings.
+
+Rules that a repository must not be able to relax belong into a
+[policy of the organization](policy.md) (`aibom policy-check`).
 
 ### GitHub Code Scanning
 

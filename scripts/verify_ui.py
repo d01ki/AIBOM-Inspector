@@ -792,6 +792,10 @@ def main() -> int:
     parser.add_argument("--fixture", default="vulnerable-ai-app")
     parser.add_argument("--out", type=Path, default=ROOT / "verify-out")
     args = parser.parse_args()
+    if args.fixture == "store":
+        from verify_store_ui import run_store
+
+        return run_store(args.out, _free_port(), BLOCKED)
     return run(args.fixture, args.out)
 
 

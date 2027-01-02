@@ -1,0 +1,9 @@
+# What people checked by hand, for `aibom governance --reviews`. Names here are made up.
+schema_version: 1
+reviews:
+  - framework: nist-ai-rmf
+    framework_version: "1.0 (2023-01)"
+    control: GOVERN 1.6
+    reviewer: Example Reviewer
+    reviewed_on: "2026-12-01"
+    evidence: internal register of AI systems, entry 12

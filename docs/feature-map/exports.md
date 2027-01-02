@@ -81,6 +81,7 @@ NOT RUN rather than PASS.
     "src/aibom/export/**",
     "src/aibom/report/**",
     "src/aibom/compliance/**",
+    "examples/governance/**",
     "src/aibom/spdx.py",
     "src/aibom/redaction.py",
     "src/aibom/credentials.py"
@@ -92,6 +93,7 @@ NOT RUN rather than PASS.
     "tests/test_model_facts.py",
     "tests/test_sarif.py",
     "tests/test_minimum_elements.py",
+    "tests/test_governance.py",
     "tests/test_redaction.py"
   ],
   "smoke": [
@@ -107,6 +109,13 @@ NOT RUN rather than PASS.
       "cmd": ["{py}", "-m", "aibom.cli", "conformance", "{out}/bom.json", "--fail-on-missing",
               "--fail-on-broken-references"],
       "expect_exit": 0
+    },
+    {
+      "name": "governance lists evidence and gives no verdict",
+      "cmd": ["{py}", "-m", "aibom.cli", "governance", "tests/fixtures/vulnerable-ai-app",
+              "--reviews", "examples/governance/reviews.yaml"],
+      "expect_exit": 0,
+      "expect_output": "not an assessment"
     }
   ],
   "ui": [],

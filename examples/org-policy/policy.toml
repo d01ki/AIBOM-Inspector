@@ -1,0 +1,17 @@
+# Policy of an organization. Keep it outside of the repositories that it applies to.
+version = "2027-01"
+mode = "enforce"                 # or "trial": report only
+
+[models]
+allow = ["openai/gpt-4.1*", "huggingface/acme-ai/*"]
+
+[egress]
+mode = "trial"                   # one section can be tried while the others are in force
+allow = ["openai", "crm.example.com"]
+
+[capabilities]
+deny_added = ["DELETE", "EXECUTE", "WRITE"]
+
+[analysis]
+require_complete = true
+unknown = "report"               # "deny": what cannot be decided fails the check, too

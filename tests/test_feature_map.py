@@ -118,9 +118,9 @@ def test_every_shipped_source_file_is_mapped() -> None:
 
 
 def test_ui_fixtures_exist() -> None:
-    # "demos" is verify_ui.py's built-in demo walk, not a fixture directory.
+    # Built into verify_ui.py (the demo walk, the store's dashboard), no fixture directories.
     for feature in FEATURES:
         for fixture in feature.ui:
-            if fixture == "demos":
+            if fixture in {"demos", "store"}:
                 continue
             assert (ROOT / "tests" / "fixtures" / fixture).is_dir(), fixture

@@ -35,7 +35,10 @@ jobs:
       - name: Type-check (mypy)
         run: uv run mypy
 
+      # The runner image has PostgreSQL; without it the store tests fail, not skip.
       - name: Test (pytest)
+        env:
+          AIBOM_REQUIRE_POSTGRES: "1"
         run: uv run pytest --cov=aibom --cov-report=term-missing
 
   # Real-browser evidence for the features a reviewer can only judge by

@@ -9,8 +9,9 @@ import contextlib
 import json
 import os
 import sys
+from collections import Counter
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
 
@@ -47,6 +48,8 @@ from aibom.agent_security.scenario import (
     scenario_root,
     write_artifacts,
 )
+from aibom.bom_import import MAX_BOM_BYTES, BomImport, MissingLibrary, import_bom
+from aibom.bom_signature import MAX_KEY_BYTES, SignatureError
 from aibom.cache import CacheLocationError, ScanCache
 from aibom.capability_drift import (
     CapabilityChange,
@@ -54,6 +57,7 @@ from aibom.capability_drift import (
     compare_capabilities,
 )
 from aibom.change_graph import Revision
+from aibom.compliance.governance import governance_report, load_reviews
 from aibom.compliance.minimum_elements import (
     ElementOrigin,
     ElementStatus,
@@ -94,12 +98,21 @@ from aibom.models.analysis import (
 )
 from aibom.models.entities import EntityType
 from aibom.models.findings import Finding, SecurityScore, Severity
+from aibom.org_policy import (
+    PolicyError,
+    evaluate,
+    load_policy,
+    parse_policy,
+    policy_facts,
+    render_policy,
+)
 from aibom.policy import analysis_quality, production_view
 from aibom.pr_summary import DEFAULT_ROWS, MAX_ROWS, render_markdown, summarize
 from aibom.redaction import redact_secrets
 from aibom.report.html import render_html
 from aibom.risk.scoring import headline
 from aibom.service import ScanResult, run_scan
+from aibom.store.commands import store_app
 
 
 def _make_output_encode_safe() -> None:
@@ -124,6 +137,7 @@ app = typer.Typer(
     help="AIBOM Inspector - discover & inventory AI supply chains (static, evidence-backed). "
     "Run with no arguments on a terminal for a guided menu.",
 )
+app.add_typer(store_app, name="store")
 console = Console()
 
 _TYPE_STYLE = {
@@ -232,6 +246,14 @@ def scan(
             help="Write findings as SARIF 2.1.0 (GitHub Code Scanning) to this path.",
         ),
     ] = None,
+    with_findings: Annotated[
+        bool,
+        typer.Option(
+            "--with-findings",
+            help="Adds 'findings' and 'agent_security' (what agents may do) to --output, "
+            "for `aibom store push`.",
+        ),
+    ] = False,
     fail_on: Annotated[
         str | None,
         typer.Option(
@@ -386,6 +408,20 @@ def scan(
 
     cache = _open_cache(cache_dir, [] if is_url else [local_path])
 
+    def _privileges(path: Path, scan: ScanResult) -> AgentSecurityReport | None:
+        """For --with-findings; a named manifest that cannot be read is an error instead."""
+        if not with_findings or output is None or identity_manifest or agent_registry:
+            return None
+        if not path.is_dir():  # the analysis would read the files next to it, too
+            return None
+        try:
+            return analyze_agents(path, scan.inventory, display_target=target)
+        except InputError as exc:
+            Console(stderr=True).print(
+                f"[yellow]warning:[/yellow] no 'agent_security' in the output: "
+                f"{escape(str(exc))}", soft_wrap=True)
+            return None
+
     def _scan(path: Path, display: str | None = None) -> ScanResult:
         return run_scan(
             path,
@@ -409,11 +445,13 @@ def scan(
                 clone_repo(target) as cloned,
             ):
                 result = _scan(cloned, display=target)
+                stored_agents = _privileges(cloned, result)
         except CloneError as exc:
             console.print(f"[red]error:[/red] {exc}")
             raise typer.Exit(code=2) from None
     else:
         result = _scan(local_path)
+        stored_agents = _privileges(local_path, result)
     _close_cache(cache)
     inventory, findings, score = result.inventory, result.findings, result.score
     agent_report = None
@@ -488,10 +526,13 @@ def scan(
 
     if output is not None:
         payload = inventory.model_dump_json(indent=2)
-        if agent_report is not None:
+        if agent_report is not None or with_findings:
             # Additive namespace: every existing inventory key stays as before.
             merged = json.loads(payload)
-            merged["agent_security"] = agent_report.model_dump(mode="json")
+            if (privileges := agent_report or stored_agents) is not None:
+                merged["agent_security"] = privileges.model_dump(mode="json")
+            if with_findings:
+                merged["findings"] = [finding.model_dump(mode="json") for finding in findings]
             payload = json.dumps(merged, indent=2, ensure_ascii=False)
         _write_or_exit(output, payload, "inventory")
 
@@ -1201,6 +1242,117 @@ def pr_summary(
         raise typer.Exit(code=1)
 
 
+@app.command("policy-check")
+def policy_check(
+    target: Annotated[Path, typer.Argument(help="Repository or source directory.")],
+    policy: Annotated[
+        Path,
+        typer.Option("--policy", help="Policy of the organization (TOML), from outside of TARGET."),
+    ],
+    baseline: Annotated[
+        Path | None,
+        typer.Option("--baseline", help="Earlier revision; needed for new capabilities."),
+    ] = None,
+    trial: Annotated[
+        bool, typer.Option("--trial", help="Report what the policy would block, and exit 0.")
+    ] = False,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write the result as JSON.")
+    ] = None,
+) -> None:
+    """Check models, destinations, new capabilities and coverage against a policy.
+
+    Exits 1 for a violation of an enforced rule. Rules in the target's own aibom.toml
+    ([policy]) are checked as well; nothing in the target can relax the policy.
+    """
+    roots = [path for path in (target, baseline) if path is not None]
+    for path in roots:
+        if not path.is_dir():
+            console.print(f"[red]error:[/red] no such directory: {escape(str(path))}")
+            raise typer.Exit(code=2)
+    try:
+        organization = load_policy(policy, roots)
+        own = load_config(target).policy
+        repository = None if own is None else parse_policy(own)
+    except (PolicyError, ConfigError) as exc:
+        console.print(f"[red]error:[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=2) from None
+    result = evaluate(policy_facts(target, baseline), organization, repository, trial=trial)
+    if output is not None:
+        _write_or_exit(output, result.model_dump_json(indent=2), "policy result")
+    render_policy(console, result)
+    if result.blocked:
+        raise typer.Exit(code=1)
+
+
+@app.command("governance")
+def governance(
+    target: Annotated[Path, typer.Argument(help="Repository or source directory.")],
+    framework: Annotated[
+        str | None,
+        typer.Option("--framework", help="jp-ai-guidelines | nist-ai-rmf | iso-42001"),
+    ] = None,
+    reviews: Annotated[
+        Path | None,
+        typer.Option("--reviews", help="What people checked by hand (YAML or JSON)."),
+    ] = None,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write the result as JSON.")
+    ] = None,
+) -> None:
+    """List which evidence for AI governance frameworks exists, and which is missing.
+
+    Not an assessment: it never says that a framework or a law is met. Offline.
+    """
+    if not target.is_dir():
+        console.print(f"[red]error:[/red] no such directory: {escape(str(target))}")
+        raise typer.Exit(code=2)
+    try:
+        today = datetime.now(timezone.utc).date()
+        stated = None if reviews is None else load_reviews(reviews, today)
+        manifest = load_data_manifest(target, DEFAULT_DATA_MANIFEST)
+        scan = run_scan(target)
+        agents: AgentSecurityReport | str
+        try:
+            agents = analyze_agents(target, scan.inventory, display_target=target.name)
+        except (InputError, FileNotFoundError) as exc:
+            agents = str(exc)
+        report = governance_report(
+            scan, data_flows(scan, agents, manifest, target), stated, framework)
+    except (InputError, FileNotFoundError) as exc:
+        console.print(f"[red]error:[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=2) from None
+    if output is not None:
+        _write_or_exit(output, report.model_dump_json(indent=2), "Governance evidence")
+
+    def line(text: str, indent: int = 0) -> None:
+        console.print(" " * indent + escape(text), soft_wrap=True, highlight=False)
+
+    line(report.notice)
+    for item in report.frameworks:
+        line("")
+        line(f"{item.title}, version {item.version}; items checked on {report.checked_on}")
+        line(item.url)
+        if item.note:
+            line(item.note)
+        for result in report.controls:
+            if result.control.framework != item.id:
+                continue
+            line(f"{result.control.id}  {result.control.topic}", 2)
+            line(f"by scan: {', '.join(result.control.checks) or 'nothing'}"
+                 f"  (item seen in: {result.control.basis.replace('_', ' ')})", 6)
+            for check in result.checks:
+                line(f"{check.state.replace('_', ' ')}: {check.detail}", 8)
+            if result.review:
+                line(f"{result.state.replace('_', ' ')}: {result.review.reviewer}, "
+                     f"{result.review.reviewed_on}, version {result.review.framework_version}: "
+                     f"{result.review.evidence}", 6)
+            else:
+                line("checked by hand by: nobody", 6)
+            for text in result.missing:
+                line(f"missing  {text}", 6)
+
+
 @app.command("affected")
 def affected(
     target: Annotated[Path, typer.Argument(help="Repository or source directory.")],
@@ -1444,6 +1596,88 @@ def mcp_diff(
         _write_or_exit(output, report.model_dump_json(indent=2), "MCP comparison")
     if _mcp_gate(report, threshold):
         raise typer.Exit(code=1)
+
+
+@app.command("import-bom")
+def import_bom_command(
+    bom: Annotated[Path, typer.Argument(help="CycloneDX JSON document of somebody else.")],
+    key: Annotated[
+        Path | None,
+        typer.Option("--key", help="Public key (PEM) of the publisher, which you got from "
+                     "somewhere else than the document. Exits 1 unless it verifies."),
+    ] = None,
+    signature: Annotated[
+        Path | None,
+        typer.Option("--signature", help="Signature in a file of its own (needs --key)."),
+    ] = None,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write everything as JSON.")
+    ] = None,
+) -> None:
+    """Read a CycloneDX BOM: is it valid and signed, what does it say, what gets lost.
+
+    Exits 0 if it was read, 1 if a signature is wrong or --key did not verify it, 2 if it
+    is malformed. Needs the 'sbom' extra; contacts nobody.
+    """
+    try:
+        for path, limit in ((bom, MAX_BOM_BYTES), (key, MAX_KEY_BYTES),
+                            (signature, MAX_KEY_BYTES)):
+            if path is not None and path.stat().st_size > limit:
+                raise SignatureError(f"{path.name} is too large (limit {limit} bytes)")
+        result = import_bom(
+            bom.read_bytes(), bom.name, key=key.read_bytes() if key else None,
+            signature=signature.read_bytes() if signature else None,
+        )
+    except OSError as exc:
+        name = Path(str(exc.filename)).name
+        console.print(f"error: cannot read {name}: {exc.strerror}", markup=False)
+        raise typer.Exit(code=2) from None
+    except (SignatureError, MissingLibrary) as exc:
+        console.print(f"error: {exc}", markup=False, soft_wrap=True)
+        raise typer.Exit(code=2) from None
+    _render_bom_import(result)
+    if output is not None:
+        _write_or_exit(output, result.model_dump_json(indent=2), "imported BOM")
+    if result.status == "malformed":
+        raise typer.Exit(code=2)
+    if result.status == "failed" or (key is not None and result.status != "verified"):
+        raise typer.Exit(code=1)
+
+
+def _render_bom_import(result: BomImport, rows: int = 30) -> None:
+    def say(text: str) -> None:
+        console.print(text, markup=False, highlight=False, soft_wrap=True)
+
+    say(f"{result.file}: {result.status.replace('_', ' ')}")
+    for problem in result.problems:
+        say(f"  {problem}")
+    if result.signature is not None:
+        check = result.signature
+        about = ", ".join(part for part in (check.form, check.algorithm) if part)
+        say(f"  signature: {check.reason}" + (f" ({about})" if about else ""))
+    if (made := result.provenance) is not None:
+        say("stated by the document" + ("" if made.proven else ", not proven") + ":")
+        for label, value in (
+            ("about", made.subject), ("made at", made.timestamp),
+            ("by", ", ".join([*made.authors, *filter(None, [made.manufacturer])])),
+            ("supplier", made.supplier), ("with", ", ".join(made.tools)),
+            ("phase", ", ".join(made.lifecycles)),
+            ("format", f"CycloneDX {made.spec_version}"),
+        ):
+            say(f"  {label}: {value or 'not stated'}")
+    if result.inventory is None:
+        say("nothing was imported")
+        return
+    counts = Counter(entity.type.value for entity in result.inventory.entities)
+    say(f"read: {result.components_read} component(s), {result.services_read} service(s); "
+        f"kept: " + (", ".join(f"{n} {kind}" for kind, n in sorted(counts.items())) or "nothing")
+        + f"; {len(result.inventory.relationships)} dependencies")
+    if result.losses:
+        say("not kept:")
+    for loss in result.losses[:rows]:
+        say(f"  {loss.count}x {loss.what}: {loss.reason} (e.g. {loss.examples[0]})")
+    if len(result.losses) > rows:
+        say(f"  ... and {len(result.losses) - rows} more; --output has all")
 
 
 @app.command()

@@ -55,6 +55,11 @@ class ScanConfig(BaseModel):
         default=False,
         description="Exit non-zero if a production source file could not be analyzed.",
     )
+    policy: dict[str, Any] | None = Field(
+        default=None,
+        description="Rules of the repository's own for `aibom policy-check`; they can only "
+        "add to the policy of the organization. See aibom.org_policy.",
+    )
     # -- SBOM authorship (CISA 2026 minimum elements about the document) -------
     sbom_author: str | None = Field(
         default=None, description="Entity that authors the SBOM data ('SBOM Author')."
@@ -74,6 +79,14 @@ class ScanConfig(BaseModel):
         ),
     )
 
+    @field_validator("policy")
+    @classmethod
+    def _valid_policy(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is not None:
+            from aibom.org_policy import parse_policy
+
+            parse_policy(value, "[policy]")
+        return value
 
     @field_validator("sbom_lifecycle")
     @classmethod
@@ -119,6 +132,14 @@ def _read_config_table(root: Path) -> dict[str, Any] | None:
 
 def _parse_toml(path: Path) -> dict[str, Any] | None:
     try:
+        return parse_toml(path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return None
+
+
+def parse_toml(text: str) -> dict[str, Any] | None:
+    """The table of a TOML document, or None if it is not one."""
+    try:
         import tomllib
     except ModuleNotFoundError:  # pragma: no cover - Python 3.10
         try:
@@ -126,9 +147,8 @@ def _parse_toml(path: Path) -> dict[str, Any] | None:
         except ModuleNotFoundError:
             return None
     try:
-        raw = path.read_text(encoding="utf-8", errors="replace")
-        result = tomllib.loads(raw)
-    except (ValueError, TypeError, OSError):
+        result = tomllib.loads(text)
+    except (ValueError, TypeError, RecursionError):
         return None
     return result if isinstance(result, dict) else None
 

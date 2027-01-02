@@ -372,6 +372,50 @@ what the inventory is about: files, models, agents, tools, packages, and hosts.
 A prompt is identified by an unsalted SHA-256, so somebody who already has a
 text can confirm that it is the one in use. Read a report before publishing it.
 
+## Governance evidence
+
+- `aibom governance` lists evidence and never says that a framework or a law is met.
+- Its items are a selection, compared with excerpts and, for ISO/IEC 42001, with descriptions
+  by others. Hosted models have no revision that the scan could ask for.
+
+## Organization policy
+
+- It sees what the scan sees: a model or a host that is not detected breaks no rule.
+- A destination is compared by its name. Who runs the host behind it is not checked.
+- Stored runs do not name the hosts that tools send to; `egress` covers their model providers.
+- Whether the check runs at all is decided by the pipeline, not by this tool.
+- A policy result is computed by the client that stores it. A developer with direct access to
+  the database can add a wrong one, as they can add a wrong scan. Approvals are not affected.
+- An approval binds to what is declared. A model named with a branch (`main`) can change
+  without another declaration, and then the approval still counts.
+- The owner of the tables can change everything, the audit log included.
+
+## Result store
+
+- It knows database logins, not people. Who has the password of a login is that login.
+- An owner of the tables, a superuser and a login with `BYPASSRLS` are not stopped by
+  the separation of organizations: they can change the policy.
+- A member with the right to add results can add a result that no scan produced. The ids
+  are computed from the content, and nothing proves where the content comes from.
+- "The state at a time" is the latest *scan* up to then, by the clock of the machine that
+  scanned. An incomplete scan counts as well and is marked as such.
+- A worker limits a scan by a process with limits, not by a container. The scanner runs
+  nothing of what it scans, but git handles the repository in the same process group and
+  with the network of the worker. Run the worker in a container of its own for more.
+- The history of findings goes back 100 scans of an environment. A finding about a prompt
+  or an agent is matched by its place in the order of the file, so one that is inserted
+  before it can make it look resolved and new.
+- What is ignored or left out is recorded since `stats.settings` exists. For older results
+  a finding that an ignored rule hid counts as resolved.
+- The memory limit is per process, and the limit of all files together is the one for
+  cloned repositories. A member of an organization can falsify the progress of its jobs.
+- File names, component names and redacted code lines are stored, see above.
+- There is no single sign-on and no login in the browser. Who somebody is, is the login of
+  the database; connect PostgreSQL itself to the company's directory (LDAP, Kerberos,
+  certificates) if that is needed. The dashboard is for one person on their own computer.
+- A project name is taken for the whole organization. Who adds a project with the name of one
+  in another department is told that it cannot be used, and so learns that it exists.
+
 ## Scan cache
 
 - Every file is still read, to see whether it changed, and components are still

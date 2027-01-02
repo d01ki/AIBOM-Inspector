@@ -20,7 +20,7 @@ from aibom.collectors.repo import RepoCollector
 from aibom.config import ignored
 from aibom.coverage import analysis_coverage
 from aibom.identity import assign_ids, new_run_id, series_id
-from aibom.inventory import Inventory, ScanMetadata
+from aibom.inventory import Inventory, ScanMetadata, ScanSettings
 from aibom.linking import link_components
 from aibom.model_facts import finalize_models
 from aibom.models.findings import Finding, SecurityScore
@@ -95,6 +95,12 @@ def run_scan(
                 source_url_template(display_target, commit) if display_target else None
             ),
         )
+    )
+    inventory.stats.settings = ScanSettings(
+        ignore_rules=sorted(ignore_rules or []),
+        disabled_detectors=sorted(disabled_detectors or []),
+        min_confidence=min_confidence,
+        lockfiles=lockfiles,
     )
     report("collect")
     RepoCollector(target, disabled_detectors=disabled_detectors, cache=cache).collect(inventory)

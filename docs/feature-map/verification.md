@@ -71,6 +71,7 @@ of a stack before pushing, not only on the last one.
   "paths": [
     "scripts/verify.py",
     "scripts/verify_ui.py",
+    "scripts/verify_store_ui.py",
     "docs/feature-map.md",
     "docs/feature-map/*.md"
   ],
