@@ -99,6 +99,11 @@ class OrgStore:
             raise NotFound("this login may not open the organization any more")
         return str(row[0])
 
+    def all_departments(self) -> bool:
+        with self.transaction() as db:
+            row = db.execute("SELECT aibom.own_department() IS NULL").fetchone()
+        return bool(row and row[0])
+
     def need(self, role: str) -> None:
         """A clear message; the database refuses it in any case."""
         mine = self.role()

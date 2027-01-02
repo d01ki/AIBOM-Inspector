@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from aibom.inventory import ScanSettings, VulnLookup
 from aibom.models.evidence import Evidence
 from aibom.models.findings import Finding
+from aibom.redaction import redact_secrets
 from aibom.store.database import NotFound, StoreError
 from aibom.store.finding_history import FindingState, ScannedRun, TrackedFinding, track
 from aibom.store.results import OrgStore
@@ -227,11 +228,11 @@ class Overview:
     def assets(
         self, *, search: str = "", project: str | None = None, environment: str | None = None,
         type: str | None = None, owner: str | None = None, criticality: str | None = None,
-        limit: int = 100, asset_id: str | None = None,
+        limit: int | None = 100, asset_id: str | None = None,
     ) -> AssetList:
         """Assets by part of a name and by what is known of them, critical ones first.
 
-        ``owner=""`` finds those without an owner.
+        ``owner=""`` finds those without an owner; ``limit=None`` is for a list of all.
         """
         with self._store.transaction() as db:
             rows = db.execute(
@@ -274,7 +275,7 @@ class Overview:
                 {"org": self._org, "search": search.replace("\x00", ""), "project": project,
                  "environment": environment, "type": type, "owner": owner,
                  "criticality": criticality, "asset": asset_id,
-                 "limit": max(1, min(limit, MAX_ASSETS))},
+                 "limit": None if limit is None else max(1, min(limit, MAX_ASSETS))},
             ).fetchall()
         return AssetList(
             total=rows[0][8] if rows else 0,
@@ -389,7 +390,7 @@ class Overview:
         """Set who is responsible and how much depends on it; "" clears, None keeps."""
         self._store.need("developer")
         if owner is not None:
-            owner = " ".join(owner.split())
+            owner = redact_secrets(" ".join(owner.split()))
             if len(owner) > 200 or not owner.isprintable():
                 raise StoreError("an owner must be up to 200 printable characters")
         if criticality not in (None, "", *CRITICALITIES):

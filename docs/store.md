@@ -162,7 +162,15 @@ stays, however old it is.
   | `viewer` | read |
   | `developer` (default) | add results and jobs, describe assets, check the policy, ask for an [approval](policy.md#approvals), prune |
   | `approver` | decide on requests of others, read the audit log |
-  | `admin` | nothing more yet |
+  | `admin` | set the policy and the retention period, change members, set the department of a project |
+
+- A member can be bound to departments (`grant --department sales`). They see the projects
+  of these departments only, and a project that they add belongs to the first one. A project
+  without a department is seen by members of all departments only.
+- Setting policies and changing members needs an `admin` of all departments; reading the
+  audit log an `approver` of all departments. Nobody changes their own role.
+- A new member needs rights on the tables, so only their owner can `grant`. After that an
+  admin uses `members`, `member-change` and `project-department`.
 
 - Logins cannot change results, and remove them only by `prune`, by
   the period that the owner set. They can change the progress of jobs.
@@ -171,6 +179,21 @@ stays, however old it is.
 - A superuser or a login with `BYPASSRLS` is refused for `push`, `history` and `export`,
   because PostgreSQL would not check it.
 - Do not make ordinary logins members of the owner's role.
+
+## Lists for an audit
+
+```bash
+aibom store ledger assets --org acme -o assets.csv
+aibom store ledger findings --org acme -o findings.json --format json
+```
+
+The lists are `assets`, `findings`, `policy`, `approvals`, `audit` and `members`. They are
+read by the login that asks, so they hold what it may see and nothing else; the JSON says
+who made it and whether that login sees all departments. Texts go through the redaction
+again. In CSV, a text that a spreadsheet would take for a formula starts with `'`.
+
+An environment without a finding has a row that says why: not collected, findings not
+recorded, or a scan that found none.
 
 ## What is stored
 

@@ -404,6 +404,11 @@ text can confirm that it is the one in use. Read a report before publishing it.
 - The memory limit is per process, and the limit of all files together is the one for
   cloned repositories. A member of an organization can falsify the progress of its jobs.
 - File names, component names and redacted code lines are stored, see above.
+- There is no single sign-on and no login in the browser. Who somebody is, is the login of
+  the database; connect PostgreSQL itself to the company's directory (LDAP, Kerberos,
+  certificates) if that is needed. The dashboard is for one person on their own computer.
+- A project name is taken for the whole organization. Who adds a project with the name of one
+  in another department is told that it cannot be used, and so learns that it exists.
 
 ## Scan cache
 

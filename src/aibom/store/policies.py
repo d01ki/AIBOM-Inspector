@@ -12,8 +12,9 @@ from aibom.agent_security.models import AgentSecurityReport
 from aibom.capability_drift import CapabilityDriftReport, compare_capabilities
 from aibom.inventory import Inventory
 from aibom.org_policy import Facts, Policy, PolicyItem, PolicyResult, evaluate
+from aibom.redaction import redact_secrets
 from aibom.store.approvals import MAX_DAYS, Approval, ApprovalState, cover, load
-from aibom.store.database import NotFound, StoreError, check_schema, driver
+from aibom.store.database import NotFound, StoreError, check_schema, driver, open_as_admin
 from aibom.store.results import OrgStore
 
 if TYPE_CHECKING:
@@ -52,16 +53,24 @@ class AuditEntry(BaseModel):
 
 
 def set_policy(connection: psycopg.Connection[Any], slug: str, policy: Policy) -> int:
-    """Put a policy in force, as the owner.  Earlier ones stay; the same one is not added."""
+    """Put a policy in force, as the owner of the tables or an admin.
+
+    Earlier ones stay, and the same one is not added again.
+    """
     from psycopg.types.json import Jsonb
 
     check_schema(connection)
     with connection.transaction():
         row = connection.execute(
-            "SELECT org_id FROM aibom.organizations WHERE slug = %s FOR UPDATE", (slug,)
+            "SELECT org_id FROM aibom.organizations WHERE slug = %s", (slug,)
         ).fetchone()
         if row is None:
             raise NotFound(f"no organization '{slug}'")
+        open_as_admin(connection, row[0])
+        # One after the other, so that the number is the next one.
+        connection.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended('policy ' || %s, 0))", (str(row[0]),)
+        )
         latest = connection.execute(
             "SELECT number, digest FROM aibom.policies WHERE org_id = %s"
             " ORDER BY number DESC LIMIT 1", (row[0],)
@@ -260,7 +269,7 @@ class PolicyBook:
     ) -> Approval:
         """Ask that one item of the latest run is accepted until a time."""
         self._store.need("developer")
-        reason = " ".join(reason.split())
+        reason = redact_secrets(" ".join(reason.split()))
         if not 10 <= len(reason) <= 2000 or not reason.isprintable():
             raise StoreError("give a reason of 10 to 2000 printable characters")
         ahead = until - datetime.now(timezone.utc)
@@ -310,7 +319,8 @@ class PolicyBook:
         with self._store.transaction() as db:
             db.execute(
                 "INSERT INTO aibom.approval_decisions (org_id, request_id, decision, note)"
-                " VALUES (%s, %s, %s, %s)", (self._org, request_id, decision.value, note),
+                " VALUES (%s, %s, %s, %s)", (self._org, request_id, decision.value,
+                 redact_secrets(" ".join(note.split()))[:2000]),
             )
         return self.approval(request_id)
 

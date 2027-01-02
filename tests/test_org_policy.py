@@ -320,10 +320,14 @@ def test_settings_of_a_stored_scan_do_not_hide_a_violation(site: Site, code: Pat
         assert "python.huggingface.ast" in item.result.not_evaluated[0].reason
 
 
-def test_only_the_owner_sets_a_policy(site: Site) -> None:
-    with pytest.raises(StoreError, match="permission denied"), \
-            connect(site.address("alice")) as db:
-        set_policy(db, "acme", STRICT)
+def test_a_developer_does_not_set_a_policy(site: Site) -> None:
+    with connect(site.address("alice")) as db:
+        with pytest.raises(StoreError, match="needs the role admin"):
+            set_policy(db, "acme", STRICT)
+        store = OrgStore(db, "acme")
+        with pytest.raises(Exception, match="row-level security"), store.transaction():
+            db.execute("INSERT INTO aibom.policies (org_id, number, version, digest, body)"
+                       " VALUES (%s, 1, 'x', 'x', '{}')", (store.organization_id,))
     with connect(site.address("owner")) as owner, connect(site.address("bob")) as bob, \
             connect(site.address("web")) as web:
         set_policy(owner, "acme", STRICT)

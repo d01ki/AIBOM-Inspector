@@ -331,14 +331,17 @@ def test_the_log_names_who_did_what(team: Team, tmp_path: Path) -> None:
         log = list(reversed(carol.audit()))
         assert [(e.login, e.action) for e in log] == [
             ("owner", "organization.added"), ("owner", "member.added"), ("owner", "member.added"),
-            ("owner", "policy.added"), ("owner", "member.changed"), ("alice", "run.added"),
+            ("owner", "policy.added"), ("owner", "member.changed"),
+            ("alice", "project.added"), ("alice", "run.added"),
             ("alice", "policy_result.added"), ("alice", "approval_request.added"),
             ("web", "approval_decision.added"), ("alice", "asset_details.added"),
             ("alice", "asset_details.changed"), ("owner", "organization.changed"),
             ("owner", "member.changed"),
         ]
-        assert log[-1].details == {"before": {"role": "developer"}, "after": {"role": "viewer"}}
-        assert log[7].details["reason"] == REASON
+        assert log[-1].details == {
+            "before": {"role": "developer", "departments": None},
+            "after": {"role": "viewer", "departments": None}}
+        assert log[8].details["reason"] == REASON
         for statement in ("DELETE FROM aibom.audit_log", "UPDATE aibom.audit_log SET login = 'x'",
                           "INSERT INTO aibom.audit_log (org_id, action, target, details)"
                           " SELECT org_id, 'x', 'x', '{}' FROM aibom.organizations"):

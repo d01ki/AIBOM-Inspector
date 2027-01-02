@@ -418,9 +418,12 @@ def test_old_runs_go_and_the_latest_complete_one_stays(
 
 
 def test_a_login_cannot_set_the_period(site: Site) -> None:
-    with pytest.raises(StoreError, match="permission denied"), \
-            connect(site.address("alice")) as db:
-        set_retention(db, "acme", 1)
+    with connect(site.address("alice")) as db:
+        with pytest.raises(StoreError, match="needs the role admin"):
+            set_retention(db, "acme", 1)
+        with OrgStore(db, "acme").transaction():
+            tried = db.execute("UPDATE aibom.organizations SET retention_days = 1")
+            assert tried.rowcount == 0
 
 
 def test_members_from_before_get_the_new_rights(admin: str, monkeypatch: Any) -> None:

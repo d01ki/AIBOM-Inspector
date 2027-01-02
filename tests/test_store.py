@@ -242,9 +242,11 @@ def test_a_row_cannot_refer_to_another_organization(site: Site, results: list[st
     ids = _ids(site)
     with connect(site.address("admin")) as db:
         project = db.execute("SELECT project_id FROM aibom.projects").fetchone()[0]
-    with connect(site.address("bob")) as db:
-        db.execute("SELECT set_config('aibom.org', %s, false)", (ids["globex"],))
-        with pytest.raises(StoreError, match="foreign key"), _as_store_errors():
+    # Refused to the login, and by the reference alone where no login is checked.
+    for login, reason in (("bob", "row-level security"), ("admin", "foreign key")):
+        with connect(site.address(login)) as db, \
+                pytest.raises(StoreError, match=reason), _as_store_errors():
+            db.execute("SELECT set_config('aibom.org', %s, false)", (ids["globex"],))
             db.execute(
                 "INSERT INTO aibom.environments (org_id, project_id, slug) VALUES (%s, %s, 'x')",
                 (ids["globex"], project),
@@ -280,7 +282,7 @@ def test_every_table_is_covered_by_the_policy(site: Site) -> None:
     bare = {name for name, enabled, forced in rows if not (enabled and forced)}
     assert bare == {"schema_migrations", "organizations", "memberships", "policies",
                     "audit_log"}
-    assert {name for name, *_ in rows} - bare == set(TABLES)
+    assert {name for name, *_ in rows} - bare == set(TABLES) - {"policies"}
 
 
 def test_a_login_above_the_policy_is_refused(site: Site) -> None:

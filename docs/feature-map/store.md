@@ -9,6 +9,7 @@ Scan results in PostgreSQL, separated by organization. Optional: nothing else ma
 - `aibom store migrate | org-create | grant | revoke | push | history | export`
 - `aibom store submit | jobs | cancel | worker | retention | prune`
 - `aibom store dashboard | findings | assets | describe-asset`
+- `aibom store members | member-change | project-department | ledger`
 - `aibom scan --with-findings -o`
 
 ## Source
@@ -38,6 +39,7 @@ A result is sent, listed, and comes back equal, by run or by time.
 - The dashboard answers only requests for this computer, and only GET.
 
 - Another organization: not readable, not writable, not even by SQL or by reference.
+- A role or department that does not allow something: refused by the database as well.
 - A superuser is refused.
 - Findings that were not sent are not zero findings.
 
@@ -48,6 +50,7 @@ A result is sent, listed, and comes back equal, by run or by time.
 | `pytest tests/test_store.py` | results, organizations and schema, against a temporary PostgreSQL server |
 | `pytest tests/test_store_jobs.py` | the queue, the worker with real processes, and retention |
 | `pytest tests/test_store_overview.py` | findings over time, search, and the local server |
+| `pytest tests/test_store_access.py` | the permission table, departments, and the lists for an audit |
 | `python scripts/verify_ui.py --fixture store` | the page in a browser, from a project to a line; names stay text |
 
 ## Expected results
@@ -69,7 +72,8 @@ released migration must not be edited, only followed by a new one.
   "id": "store",
   "paths": ["src/aibom/store/*.py", "src/aibom/store/migrations/*.sql",
             "src/aibom/store/web/*", "scripts/verify_store_ui.py"],
-  "tests": ["tests/test_store.py", "tests/test_store_jobs.py", "tests/test_store_overview.py"],
+  "tests": ["tests/test_store.py", "tests/test_store_jobs.py", "tests/test_store_overview.py",
+            "tests/test_store_access.py"],
   "smoke": [
     {
       "name": "the store explains itself without a database",

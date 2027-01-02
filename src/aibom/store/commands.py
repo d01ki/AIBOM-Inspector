@@ -19,6 +19,7 @@ from aibom.inventory import Inventory
 from aibom.models.analysis import AnalysisStatus
 from aibom.org_policy import Policy, PolicyError, load_policy, render_policy
 from aibom.policy import analysis_quality
+from aibom.store.access import change_member, members, set_department
 from aibom.store.approvals import Approval, ApprovalState
 from aibom.store.database import (
     ROLES,
@@ -31,6 +32,7 @@ from aibom.store.database import (
     set_retention,
 )
 from aibom.store.jobs import JobQueue
+from aibom.store.ledger import Ledger, to_csv, to_json
 from aibom.store.overview import MAX_ASSETS, Overview
 from aibom.store.policies import PolicyBook, set_policy
 from aibom.store.results import MAX_HISTORY, MAX_RESULT_BYTES, OrgStore
@@ -45,6 +47,10 @@ console = Console()
 
 Organization = Annotated[str, typer.Option("--org", help="Organization.")]
 Project = Annotated[str, typer.Option("--project", help="Project.")]
+Departments = Annotated[
+    list[str] | None,
+    typer.Option("--department", help="See only its projects; can be repeated."),
+]
 Output = Annotated[Path | None, typer.Option("--output", "-o", help="Write as JSON.")]
 
 
@@ -82,10 +88,11 @@ def grant_command(
         str | None,
         typer.Option("--role", help=f"{'|'.join(ROLES)}. A new member is a developer."),
     ] = None,
+    department: Departments = None,
 ) -> None:
     """Let a database login open an organization, or change its role (owner only)."""
     with _errors(), connect() as database:
-        grant(database, organization, login, role)
+        grant(database, organization, login, role, department)
     console.print(f"{escape(login)} may open {escape(organization)}")
 
 
@@ -105,7 +112,7 @@ def retention(
     organization: Annotated[str, typer.Argument()],
     days: Annotated[int, typer.Argument(min=0, help="Days to keep runs; 0 keeps all.")],
 ) -> None:
-    """Set how long runs of an organization are kept (owner only)."""
+    """Set how long runs of an organization are kept (owner or role admin)."""
     with _errors(), connect() as database:
         set_retention(database, organization, days or None)
     console.print(f"{days} days" if days else "kept without an end")
@@ -313,7 +320,7 @@ def policy_set(
     organization: Annotated[str, typer.Argument()],
     policy: Annotated[Path, typer.Argument(help="Policy (TOML).")],
 ) -> None:
-    """Put a policy in force for an organization (owner only). Earlier ones are kept."""
+    """Put a policy in force (owner or role admin). Earlier ones are kept."""
     with _errors():
         rules = _policy(policy)
         with connect() as database:
@@ -375,6 +382,62 @@ def policy_log(
                 + ("  blocked" if result.result.blocked else ""),
                 soft_wrap=True, highlight=False,
             )
+
+
+@store_app.command("members")
+def members_command(org: Organization) -> None:
+    """List the members of an organization (role admin)."""
+    with _errors(), connect() as database:
+        found = members(OrgStore(database, org))
+    for item in found:
+        console.print(
+            escape(f"{item.login}  {item.role}  "
+                   f"{', '.join(item.departments or []) or 'all departments'}"),
+            soft_wrap=True, highlight=False,
+        )
+
+
+@store_app.command("member-change")
+def member_change(
+    login: Annotated[str, typer.Argument()],
+    org: Organization,
+    role: Annotated[str, typer.Option("--role", help="|".join(ROLES))],
+    department: Departments = None,
+) -> None:
+    """Set the role and departments of a member (role admin). No --department: all."""
+    with _errors(), connect() as database:
+        change_member(OrgStore(database, org), login, role, department)
+    console.print("changed")
+
+
+@store_app.command("project-department")
+def project_department(
+    project: Annotated[str, typer.Argument()],
+    org: Organization,
+    department: Annotated[str, typer.Argument(help='"" for none.')],
+) -> None:
+    """Say which department a project belongs to (role admin)."""
+    with _errors(), connect() as database:
+        set_department(OrgStore(database, org), project, department or None)
+    console.print("changed")
+
+
+@store_app.command("ledger")
+def ledger(
+    kind: Annotated[Ledger, typer.Argument()],
+    org: Organization,
+    output: Annotated[Path, typer.Option("--output", "-o", help="File to write.")],
+    form: Annotated[str, typer.Option("--format", help="csv | json")] = "csv",
+) -> None:
+    """Write a list for an audit, with what this login may see."""
+    with _errors():
+        if form not in ("csv", "json"):
+            raise StoreError("the format is csv or json")
+        with connect() as database:
+            store = OrgStore(database, org)
+            text = to_csv(store, kind) if form == "csv" else to_json(store, kind, org)
+        output.write_text(text, encoding="utf-8", newline="")
+    console.print(f"written: {escape(str(output))}", soft_wrap=True)
 
 
 Request = Annotated[UUID, typer.Argument(help="Id of the request.")]
