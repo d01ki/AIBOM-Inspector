@@ -128,8 +128,8 @@ and whether a revision introduced a new exposure while keeping the same parts.
 - **Web app** — FastAPI backend (`aibom serve`) + single-page UI with an
   interactive risk-colored dependency graph, the minimum-elements conformance
   table, and the same exports as the CLI (HTML, CycloneDX, SARIF, inventory
-  JSON), plus a **Compare revisions** panel (baseline vs candidate, BOM verdict
-  beside the security-boundary verdict, clickable path graph with file:line)
+  JSON), plus **Security Drift** (baseline vs candidate: component, attack-path and
+  permission changes, each path before and after with file:line)
 - **Reproducible benchmark harness** — category precision/recall/F1 with
   explicit false-positive and false-negative reports, scored **per language**
   so Python results cannot mask TypeScript ones
@@ -703,13 +703,12 @@ aibom demo
 
 ## Web app
 
-`./aibom ui`, open the printed URL, then click **Scan the bundled sample app**
-(a two-file FastAPI + OpenAI Agents fixture shipped with the tool: a request
-body reaches the agent's instructions, and the agent is bound to a tool that
-runs shell commands).
-After that, paste a repository URL for a normal scan. **Compare revisions**
-runs the offline Python/TypeScript cross-file demos (and the fixed revision),
-or two refs of a public repository through `POST /api/diff`. Without Docker:
+`./aibom ui`, open the printed URL, then click **Explore demo**: two bundled
+revisions with the same components, where one changed line lets an HTTP parameter
+reach the instructions of an agent whose tool runs shell commands. It runs offline.
+After that, paste a repository URL under **Analyze**, or compare two refs of a public
+repository under **Security Drift** (`POST /api/diff`). [web-ui.md](web-ui.md)
+explains the pages. Without Docker:
 
 ```bash
 pip install -e ".[server]"         # in the venv from "Install without Docker"
@@ -719,7 +718,7 @@ aibom serve                        # then open http://localhost:8000
 **The page is only the interface; the analysis runs on the backend.** Served by
 `aibom serve` they are the same origin and it just works. If you host `web/`
 somewhere static (GitHub Pages, a CDN), the page checks for a backend on load
-and asks for its address — the **Analysis backend** field, remembered in the
+and asks for its address — the **Analysis backend** field under *Advanced options*, remembered in the
 browser, or `?api=https://backend.example.com` for a shareable link (the
 visitor confirms it once with *Use this backend*; a link never switches the
 backend silently). Point it at
@@ -751,7 +750,7 @@ string.
 | `GET /api/results/{result_id}/report` | HTML report of a recent scan (`result_id` from its payload), no second clone; 404 once expired (15 min) |
 | `GET /api/results/{result_id}/sarif` | SARIF of a recent scan, same rules |
 | `POST /api/demo/sarif` | SARIF for the built-in demo |
-| `POST /api/diff` `{repo_url, base_ref, head_ref}` | Behavioral drift between two revisions, plus whether the component inventory is identical |
+| `POST /api/diff` `{repo_url, base_ref, head_ref}` | Behavioral drift between two revisions, whether the component inventory is identical, and `source_changes`: the changed lines of the cited source files, without prompt text and credentials |
 | `POST /api/diff/demo?language=python\|typescript` | Offline identical-components drift demo |
 | `GET /api/health` | Liveness + version |
 

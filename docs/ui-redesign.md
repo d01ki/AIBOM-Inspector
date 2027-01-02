@@ -51,20 +51,27 @@ source was never shown.
   `?demo=` (see [feature-map/web-ui.md](feature-map/web-ui.md)).
 - **API addition:** `source_changes` in `/api/diff` and `/api/diff/demo`: the
   changed lines of the files a drift result cites, redacted and bounded
-  (`src/aibom/source_changes.py`). It is shown, never analyzed.
+  (`src/aibom/source_changes.py`), without prompt text. It is shown, never analyzed.
 
 ## Phases
 
 | Phase | Work | Status |
 |---|---|---|
 | P0 | audit, screenshots of the old UI, this plan | done |
-| P1 | tokens, type, navigation, buttons, forms, tables, logo | in progress |
-| P2 | Analyze: form, overview, map, inventory, findings, dependencies | |
-| P3 | Security drift: form, summary, before and after, source, panels | |
-| P4 | one offline demo, less text | |
-| P5 | tests, browser checks, Docker, offline, accessibility, docs | |
+| P1 | tokens, type, navigation, buttons, forms, tables, logo | done |
+| P2 | Analyze: form, overview, map, inventory, findings, dependencies | done |
+| P3 | Security drift: form, summary, before and after, source, panels | done |
+| P4 | one offline demo, less text | done |
+| P5 | tests, browser checks, Docker, offline, accessibility, docs | done |
 
-Files: `web/index.html`, `web/app.css`, `web/app.js`, `web/favicon.svg`,
+Visible words on the page at 1280 px, before and after: Analyze 369 → 71, Security
+drift 252 → 62, demo result 652 → 250, usage map 720 → 178, findings 708 → 249,
+dependencies 667 → 138. The technical text moved to [web-ui.md](web-ui.md).
+
+Not changed: the store's dashboard uses the system's fonts, because its content policy
+allows no font files. Loading Geist there needs `font-src 'self'`.
+
+Files: `web/index.html`, `web/app.css`, `web/fonts.css`, `web/app.js`, `web/favicon.svg`,
 `web/fonts/`, `src/aibom/source_changes.py`, `src/aibom/server/app.py`,
 `src/aibom/report/html.py`, `src/aibom/store/web/dashboard.css`,
 `scripts/verify_ui.py`, `tests/test_web_ui.py`, and the docs.

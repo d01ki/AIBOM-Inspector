@@ -2,8 +2,9 @@
 
 This is a view for people, not an input of the analysis: nothing here decides
 what a change means. Only files that the comparison itself cites are returned,
-and only files that the scan already read. Credentials are redacted, and every
-limit that was hit is stated in the result instead of hidden.
+and only source code that the scan already read. The rules of ``redaction`` apply:
+no credential and no text of a prompt leaves the scanner. Every limit that was hit
+is stated in the result instead of hidden.
 """
 
 from __future__ import annotations
@@ -12,10 +13,10 @@ import difflib
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
-from aibom.redaction import REDACTED, redact_secrets
+from aibom.redaction import OMITTED, REDACTED, redact_snippet
 
 MAX_FILE_BYTES = 200_000
 MAX_TOTAL_BYTES = 20_000_000
@@ -26,6 +27,22 @@ CONTEXT = 3
 
 _KEY_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 _KEY_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+
+_ONE_LINE = r"""'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*\""""
+# What can run over several lines is the group `text`. The other branches are there
+# so that a quote in a comment or in a short string does not open one.
+_PYTHON_TEXT = re.compile(
+    r"#[^\n]*|(?P<open>\"{3}|'{3})(?P<text>(?:\\.|(?!(?P=open)).)*)(?:(?P=open)|\Z)|" + _ONE_LINE,
+    re.DOTALL,
+)
+_SCRIPT_TEXT = re.compile(
+    r"//[^\n]*|/\*(?P<comment>.*?)(?:\*/|\Z)|`(?P<text>(?:\\.|[^`\\])*)(?:`|\Z)|" + _ONE_LINE,
+    re.DOTALL,
+)
+_SCRIPT_SUFFIXES = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts")
+_TEXT_OF = {".py": _PYTHON_TEXT, **dict.fromkeys(_SCRIPT_SUFFIXES, _SCRIPT_TEXT)}
+#: The name of a value that is put into a text: what a reader of a drift looks for.
+_PLACEHOLDER = re.compile(r"\$?\{\s*[A-Za-z_][\w.]*\s*\}")
 
 
 @dataclass
@@ -70,16 +87,40 @@ def cited_files(changes: Iterable[dict[str, Any]]) -> list[str]:
     return list(found)
 
 
-def _redacted(text: str) -> list[str]:
-    """The lines without credentials. Line numbers stay as they are."""
+def _suffix(name: str) -> str:
+    return PurePosixPath(name).suffix.lower()
+
+
+def _without_texts(text: str, pattern: re.Pattern[str]) -> str:
+    """Leave out what multi-line strings and comments say. The line count stays."""
+
+    def omit(match: re.Match[str]) -> str:
+        group = match.lastgroup or ""
+        body = match[group] if group in {"text", "comment"} else ""
+        if len(body.splitlines()) < 2:
+            return match[0]  # one line: the rules for a line apply
+        lines = []
+        for line in body.splitlines(keepends=True):
+            end = line[len(line.splitlines()[0]):]
+            lines.append(
+                OMITTED + "".join(_PLACEHOLDER.findall(line)) + end if line.strip() else line
+            )
+        start = match.start(group) - match.start()
+        return match[0][:start] + "".join(lines) + match[0][start + len(body):]
+
+    return pattern.sub(omit, text)
+
+
+def _redacted(text: str, suffix: str) -> list[str]:
+    """The lines without credentials and prompt text. Line numbers stay as they are."""
     lines: list[str] = []
     in_key = False
-    for line in text.splitlines():
+    for line in _without_texts(text, _TEXT_OF[suffix]).splitlines():
         if in_key or _KEY_BEGIN.search(line):
             in_key = not _KEY_END.search(line)
             lines.append(REDACTED)
             continue
-        lines.append(redact_secrets(line)[:MAX_LINE_LENGTH])
+        lines.append(redact_snippet(line)[:MAX_LINE_LENGTH])
     return lines
 
 
@@ -87,9 +128,9 @@ def _line(kind: str, before: int | None, after: int | None, text: str) -> dict[s
     return {"kind": kind, "before": before, "after": after, "text": text}
 
 
-def _diff(before: str, after: str) -> tuple[list[dict[str, Any]], bool]:
+def _diff(before: str, after: str, suffix: str) -> tuple[list[dict[str, Any]], bool]:
     raw = before.splitlines(), after.splitlines()
-    shown = _redacted(before), _redacted(after)
+    shown = _redacted(before, suffix), _redacted(after, suffix)
     lines: list[dict[str, Any]] = []
     # Matched on the real text, so that a changed credential still shows as a change.
     groups = difflib.SequenceMatcher(None, *raw, autojunk=False).get_grouped_opcodes(CONTEXT)
@@ -123,10 +164,10 @@ def source_changes(before: Snapshot, after: Snapshot, cited: Iterable[str]) -> d
             not_available.append(name)
         elif old == new:
             unchanged.append(name)
-        elif len(files) >= MAX_FILES:
+        elif _suffix(name) not in _TEXT_OF or len(files) >= MAX_FILES:
             not_available.append(name)
         else:
-            lines, truncated = _diff(old or "", new or "")
+            lines, truncated = _diff(old or "", new or "", _suffix(name))
             status = "added" if old is None else "removed" if new is None else "changed"
             files.append({"file": name, "status": status, "lines": lines, "truncated": truncated})
     known = set(wanted)

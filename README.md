@@ -24,7 +24,7 @@ components exist.
 [![Watch the AIBOM Inspector demo on YouTube](https://img.youtube.com/vi/BPWNt6KgGvY/maxresdefault.jpg)](https://youtu.be/BPWNt6KgGvY)
 
 ▶ **Video:** <https://youtu.be/BPWNt6KgGvY> · **Try it locally:** `docker compose up`,
-then open <http://localhost:8000> and click *Try the bundled sample* (no URL or
+then open <http://localhost:8000> and click *Explore demo* (no URL or
 sign-in needed)
 
 ## The problem, in one pull request
