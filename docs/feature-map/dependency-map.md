@@ -30,8 +30,8 @@ proves it. The edge rules are in
   Baseline / Candidate / Fixed toggle. Compare draws both revisions in one map
   (`/api/diff` → `change_graph`), with agents, their identity and MCP servers.
 - Demo: the bundled sample (`tests/fixtures/impact-demo`) ships a real
-  `uv.lock` (generated with `uv lock` for its three pins), so *Try the bundled
-  sample* shows a 44-package graph with 77 lockfile-cited edges offline.
+  `uv.lock` (generated with `uv lock` for its three pins), so the bundled
+  sample (`?demo=1`) shows a 44-package graph with 77 lockfile-cited edges offline.
   `impact-demo-baseline` carries the same `uv.lock`, so the same-file drift demo
   still compares identical components (`test_same_components_can_gain_a_new_critical_blast_radius`).
 

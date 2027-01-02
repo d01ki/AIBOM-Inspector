@@ -1,21 +1,25 @@
 /* What the store pages need beyond app.css. */
-.page h1 { font-size: 26px; margin: 26px 0 8px; overflow-wrap: anywhere; }
-.page h2 { font-size: 19px; margin: 28px 0 10px; }
-.crumbs { margin: 20px 0 -14px; font-size: 14px; }
-.filters { display: grid; gap: 12px; margin: 14px 0; align-items: end;
+.page { padding-bottom: 48px; }
+.page h1 { margin: 32px 0 8px; overflow-wrap: anywhere; }
+.page h2 { margin: 32px 0 12px; }
+.page h3 { margin: 24px 0 8px; }
+.page .tablewrap { margin: 12px 0; }
+.crumbs { margin: 24px 0 -24px; font-size: 13px; }
+.filters { display: grid; gap: 12px; margin: 16px 0; align-items: end;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 .filters .wide { grid-column: span 2; }
-.state { display: inline-block; padding: 1px 8px; border-radius: 6px; font-size: 14px;
-  border: 1px solid var(--border); white-space: nowrap; }
-.state.warn { background: var(--warn-soft); border-color: var(--med); }
-.state.bad { background: var(--crit-soft); border-color: var(--crit); }
-.state.good { background: var(--ok-soft); border-color: var(--low); }
-.note { padding: 8px 12px; border-left: 4px solid var(--med); background: var(--warn-soft);
-  border-radius: 6px; margin: 12px 0; font-size: 15px; }
-.evidence-list { list-style: none; margin: 6px 0 0; padding: 0; font-size: 14px; }
-.evidence-list li { padding: 3px 0; overflow-wrap: anywhere; }
+/* A dot and a word: the color only repeats what the word says. */
+.state { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--border-strong); }
+.state.warn::before { background: var(--warn); }
+.state.bad::before { background: var(--crit); }
+.state.good::before { background: var(--ok); }
+.note { padding: 8px 12px; border: 1px solid var(--border); border-left: 2px solid var(--warn);
+  border-radius: var(--radius-s); margin: 12px 0; color: var(--text-2); font-size: 13px; }
+.evidence-list { list-style: none; margin: 4px 0 0; padding: 0; font-size: 13px; }
+.evidence-list li { padding: 4px 0; overflow-wrap: anywhere; }
 .sev { margin-right: 4px; white-space: nowrap; }
-td .sub { display: block; color: var(--muted); font-size: 14px; }
+td .sub { display: block; color: var(--muted); font-size: 13px; }
 td { overflow-wrap: anywhere; min-width: 90px; }
 details summary { cursor: pointer; }
 @media (max-width: 640px) { .filters .wide { grid-column: auto; } }
