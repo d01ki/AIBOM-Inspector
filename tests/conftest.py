@@ -7,6 +7,7 @@ import pytest
 from aibom import __version__
 from aibom.collectors.repo import RepoCollector
 from aibom.inventory import Inventory, ScanMetadata
+from tests.store_fixtures import admin, results, site  # noqa: F401  (fixtures)
 
 FIXTURE = Path(__file__).parent / "fixtures" / "vulnerable-ai-app"
 

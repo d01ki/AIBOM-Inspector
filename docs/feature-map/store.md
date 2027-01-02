@@ -7,6 +7,7 @@ Scan results in PostgreSQL, separated by organization. Optional: nothing else ma
 ## Entry points
 
 - `aibom store migrate | org-create | grant | revoke | push | history | export`
+- `aibom store submit | jobs | cancel | worker | retention | prune`
 - `aibom scan --with-findings -o`
 
 ## Source
@@ -27,6 +28,8 @@ A result is sent, listed, and comes back equal, by run or by time.
 - A run id with another content: refused, and nothing of the attempt stays.
 - Errors never show the password or the content.
 
+- A job that fails, is cancelled or is taken over stores nothing and leaves no folder.
+
 ## Boundaries
 
 - Another organization: not readable, not writable, not even by SQL or by reference.
@@ -37,7 +40,8 @@ A result is sent, listed, and comes back equal, by run or by time.
 
 | Check | Proves |
 |---|---|
-| `pytest tests/test_store.py` | all of the above against a temporary PostgreSQL server |
+| `pytest tests/test_store.py` | results, organizations and schema, against a temporary PostgreSQL server |
+| `pytest tests/test_store_jobs.py` | the queue, the worker with real processes, and retention |
 
 ## Expected results
 
@@ -57,7 +61,7 @@ released migration must not be edited, only followed by a new one.
 {
   "id": "store",
   "paths": ["src/aibom/store/*.py", "src/aibom/store/migrations/*.sql"],
-  "tests": ["tests/test_store.py"],
+  "tests": ["tests/test_store.py", "tests/test_store_jobs.py"],
   "smoke": [
     {
       "name": "the store explains itself without a database",
@@ -67,6 +71,6 @@ released migration must not be edited, only followed by a new one.
     }
   ],
   "ui": [],
-  "manual": []
+  "manual": ["A worker job that clones a live repository (network)."]
 }
 ```

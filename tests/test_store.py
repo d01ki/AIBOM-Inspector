@@ -7,7 +7,6 @@ import os
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -30,73 +29,10 @@ from aibom.store.database import (
 )
 from aibom.store.results import OrgStore
 from tests.conftest import FIXTURE
-from tests.postgres import server
+from tests.store_fixtures import STEPS, Site
 
 ROOT = Path(__file__).parents[1]
 TABLES = [*database._APPEND]
-
-
-@pytest.fixture(scope="module")
-def admin() -> Iterator[str]:
-    with server() as address:
-        if address is None:
-            if os.environ.get("AIBOM_REQUIRE_POSTGRES"):
-                pytest.fail("PostgreSQL is required here, but initdb was not found")
-            pytest.skip("PostgreSQL (initdb) is not installed")
-        with connect(address) as db:
-            for login in ("owner", "alice", "bob", "web"):
-                db.execute(f"CREATE ROLE {login} LOGIN")
-        yield address
-
-
-class Site:
-    """One database with two organizations; `web` is a member of both."""
-
-    def __init__(self, admin: str, name: str) -> None:
-        self._base = admin.replace("dbname=postgres", f"dbname={name}")
-
-    def address(self, login: str) -> str:
-        return self._base.replace("user=admin", f"user={login}")
-
-
-@pytest.fixture
-def site(admin: str) -> Iterator[Site]:
-    name = f"t{os.urandom(6).hex()}"
-    with connect(admin) as db:
-        db.execute(f"CREATE DATABASE {name} OWNER owner")
-    made = Site(admin, name)
-    with connect(made.address("owner")) as db:
-        assert migrate(db) == ["0001_initial"]
-        for organization, login in (("acme", "alice"), ("globex", "bob")):
-            assert create_organization(db, organization)
-            grant(db, organization, login)
-            grant(db, organization, "web")
-    yield made
-    with connect(admin) as db:
-        db.execute(f"DROP DATABASE {name} WITH (FORCE)")
-
-
-@pytest.fixture(scope="module")
-def results(tmp_path_factory: pytest.TempPathFactory) -> list[str]:
-    """Three scans: a fixture twice, and then a version of it with another model."""
-    folder = tmp_path_factory.mktemp("results")
-    changed = folder / "app"
-    changed.mkdir()
-    (changed / "main.py").write_text(
-        'from openai import OpenAI\nOpenAI().responses.create(model="gpt-4.1", input="x")\n',
-        encoding="utf-8",
-    )
-    texts = []
-    for number, target in enumerate((FIXTURE, FIXTURE, changed)):
-        out = folder / f"{number}.json"
-        done = CliRunner().invoke(
-            app, ["scan", str(target), "-q", "--with-findings", "-o", str(out)]
-        )
-        assert done.exit_code == 0, done.output
-        document = json.loads(out.read_text(encoding="utf-8"))
-        document["metadata"]["created_at"] = f"2026-0{number + 1}-10T12:00:00+00:00"
-        texts.append(json.dumps(document))
-    return texts
 
 
 def _edit(text: str, **metadata: Any) -> str:
@@ -390,7 +326,7 @@ def test_two_migrations_at_once(admin: str) -> None:
         thread.start()
     for thread in threads:
         thread.join()
-    assert sorted(done) == [[], [], [], ["0001_initial"]]
+    assert sorted(done) == [[], [], [], STEPS]
 
 
 def test_a_later_step_keeps_what_is_stored_and_a_failed_one_leaves_nothing(
@@ -399,9 +335,11 @@ def test_a_later_step_keeps_what_is_stored_and_a_failed_one_leaves_nothing(
     with connect(site.address("alice")) as db:
         run = OrgStore(db, "acme").push("shop", results[0], create=True).run_id
     first = database.migrations()
+    number = len(first) + 1
     add = "ALTER TABLE aibom.runs ADD COLUMN note text;"
-    good = database.Migration(2, "note", add, "x")
-    bad = database.Migration(3, "broken", "CREATE TABLE aibom.half (a int); SELECT 1/0;", "y")
+    good = database.Migration(number, "note", add, "x")
+    half = "CREATE TABLE aibom.half (a int); SELECT 1/0;"
+    bad = database.Migration(number + 1, "broken", half, "y")
     monkeypatch.setattr(database, "migrations", lambda: [*first, good, bad])
     with pytest.raises(StoreError, match="division by zero"), \
             connect(site.address("owner")) as db:
@@ -414,7 +352,7 @@ def test_a_later_step_keeps_what_is_stored_and_a_failed_one_leaves_nothing(
     monkeypatch.setattr(database, "migrations", lambda: first)
     with pytest.raises(StoreError, match="update aibom"), connect(site.address("alice")) as db:
         OrgStore(db, "acme")
-    altered = [first[0]._replace(checksum="z"), good]
+    altered = [first[0]._replace(checksum="z"), *first[1:], good]
     monkeypatch.setattr(database, "migrations", lambda: altered)
     with pytest.raises(StoreError, match="not the one of"), connect(site.address("owner")) as db:
         migrate(db)

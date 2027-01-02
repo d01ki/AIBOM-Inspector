@@ -77,8 +77,12 @@ class OrgStore:
             raise NotFound(f"no organization '{organization}' that this login may open")
         self._org = row[0]
 
+    @property
+    def organization_id(self) -> Any:
+        return self._org
+
     @contextmanager
-    def _transaction(self) -> Iterator[psycopg.Connection[Any]]:
+    def transaction(self) -> Iterator[psycopg.Connection[Any]]:
         with self._db.transaction():
             self._db.execute("SELECT set_config('aibom.org', %s, true)", (str(self._org),))
             yield self._db
@@ -93,9 +97,12 @@ class OrgStore:
         result = _parse(text)
         inventory = result.inventory
         meta = inventory.metadata
-        with self._transaction() as db:
-            project_id = self._project(project, create)
-            environment_id = self._environment(project_id, environment, create)
+        with self.transaction() as db:
+            # Shared among senders; keeps prune() from removing a composition in use.
+            db.execute(
+                "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))", (str(self._org),)
+            )
+            project_id, environment_id = self.place(project, environment, create)
             key = (self._org, project_id, meta.snapshot_id)
             fresh = db.execute(
                 "INSERT INTO aibom.snapshots VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", key
@@ -140,6 +147,11 @@ class OrgStore:
             status="stored" if added else "already_stored",
             composition="new" if fresh else "known", complete=complete,
         )
+
+    def place(self, project: str, environment: str, create: bool = False) -> tuple[Any, Any]:
+        """The ids of a project and its environment, inside of an open transaction."""
+        project_id = self._project(project, create)
+        return project_id, self._environment(project_id, environment, create)
 
     def _project(self, slug: str, create: bool = False) -> Any:
         if create:
@@ -234,7 +246,7 @@ class OrgStore:
         self, project: str, *, environment: str | None = None, limit: int = 50
     ) -> list[StoredRun]:
         """The runs, latest scan first."""
-        with self._transaction() as db:
+        with self.transaction() as db:
             project_id = self._project(project)
             chosen = None if environment is None else self._environment(project_id, environment)
             rows = db.execute(
@@ -258,25 +270,38 @@ class OrgStore:
             for row in rows
         ]
 
-    def run_at(self, project: str, moment: datetime, *, environment: str = "default") -> str:
-        """The run that was the latest one at a point in time, by the time of the scan."""
+    def run_at(
+        self, project: str, moment: datetime, *, environment: str = "default",
+        complete: bool = False,
+    ) -> str:
+        """The run that was the latest one at a point in time, by the time of the scan.
+
+        ``complete`` passes over scans in which files could not be analyzed.
+        """
         if moment.tzinfo is None:
             raise StoreError("the time needs a time zone, such as 2027-01-31T12:00:00+00:00")
-        with self._transaction() as db:
+        with self.transaction() as db:
             project_id = self._project(project)
             row = db.execute(
                 "SELECT run_id FROM aibom.runs WHERE org_id = %s AND project_id = %s"
-                " AND environment_id = %s AND scanned_at <= %s"
+                " AND environment_id = %s AND scanned_at <= %s AND (complete OR NOT %s)"
                 " ORDER BY scanned_at DESC, received_at DESC, run_id LIMIT 1",
-                (self._org, project_id, self._environment(project_id, environment), moment),
+                (self._org, project_id, self._environment(project_id, environment), moment,
+                 complete),
             ).fetchone()
         if row is None:
             raise NotFound(f"no run of '{project}' in '{environment}' at or before that time")
         return str(row[0])
 
+    def prune(self) -> int:
+        """Remove runs over the period that the owner set; returns how many."""
+        with self.transaction() as db:
+            row = db.execute("SELECT aibom.prune()").fetchone()
+        return int(row[0]) if row else 0
+
     def restore(self, project: str, run_id: str) -> dict[str, Any]:
         """The result as it was sent, in the form of ``aibom scan -o``."""
-        with self._transaction() as db:
+        with self.transaction() as db:
             project_id = self._project(project)
             run = db.execute(
                 "SELECT snapshot_id, metadata, stats, volatile, findings, agent_security"

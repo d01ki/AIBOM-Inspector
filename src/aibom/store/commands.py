@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import signal
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Annotated
+from uuid import UUID
 
 import typer
 from rich.console import Console
@@ -23,8 +25,11 @@ from aibom.store.database import (
     grant,
     migrate,
     revoke,
+    set_retention,
 )
+from aibom.store.jobs import JobQueue
 from aibom.store.results import MAX_HISTORY, MAX_RESULT_BYTES, OrgStore
+from aibom.store.worker import Limits, Worker
 
 store_app = typer.Typer(
     help="Keep scan results in PostgreSQL (optional; docs/store.md). "
@@ -84,6 +89,107 @@ def revoke_command(
     with _errors(), connect() as database:
         found = revoke(database, organization, login)
     console.print("revoked" if found else "it had no access")
+
+
+@store_app.command("retention")
+def retention(
+    organization: Annotated[str, typer.Argument()],
+    days: Annotated[int, typer.Argument(min=0, help="Days to keep runs; 0 keeps all.")],
+) -> None:
+    """Set how long runs of an organization are kept (owner only)."""
+    with _errors(), connect() as database:
+        set_retention(database, organization, days or None)
+    console.print(f"{days} days" if days else "kept without an end")
+
+
+@store_app.command("prune")
+def prune(org: Organization) -> None:
+    """Remove runs older than the retention period, but never the latest complete ones."""
+    with _errors(), connect() as database:
+        removed = OrgStore(database, org).prune()
+    console.print(f"removed {removed} run(s)")
+
+
+@store_app.command("submit")
+def submit(
+    source: Annotated[
+        str, typer.Argument(help="Repository URL, or dir:NAME below the worker's --root.")
+    ],
+    org: Organization,
+    project: Project,
+    environment: Annotated[str, typer.Option("--environment", "-e")] = "default",
+    ref: Annotated[str | None, typer.Option("--ref", help="Branch, tag or commit.")] = None,
+    create: Annotated[
+        bool, typer.Option("--create", help="Add the project and environment if missing.")
+    ] = False,
+    attempts: Annotated[int, typer.Option(min=1, max=10)] = 3,
+) -> None:
+    """Ask a worker to scan something."""
+    with _errors(), connect() as database:
+        job = JobQueue(OrgStore(database, org)).submit(
+            project, source, ref=ref, environment=environment, create=create,
+            max_attempts=attempts,
+        )
+    console.print(f"{job.state}: {job.job_id}", soft_wrap=True)
+
+
+@store_app.command("jobs")
+def jobs(
+    org: Organization,
+    project: Annotated[str | None, typer.Option("--project")] = None,
+    limit: Annotated[int, typer.Option(min=1, max=1000)] = 50,
+    output: Output = None,
+) -> None:
+    """List jobs, latest first."""
+    with _errors():
+        with connect() as database:
+            found = JobQueue(OrgStore(database, org)).list(project, limit)
+        if output is not None:
+            rows = [job.model_dump(mode="json") for job in found]
+            output.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    for job in found:
+        console.print(
+            f"{job.job_id}  {job.state}  {escape(job.project)}/{escape(job.environment)}  "
+            f"{escape(job.source)}  attempt {job.attempts}/{job.max_attempts}"
+            + (f"  {job.reason}" if job.reason else "")
+            + (f"  {escape(job.run_id)}" if job.run_id else ""),
+            soft_wrap=True, highlight=False,
+        )
+    if not found:
+        console.print("No jobs.")
+
+
+@store_app.command("cancel")
+def cancel(job: Annotated[UUID, typer.Argument()], org: Organization) -> None:
+    """Cancel a job; its worker stops within seconds and keeps nothing of it."""
+    with _errors(), connect() as database:
+        found = JobQueue(OrgStore(database, org)).cancel(job)
+    console.print("cancelling" if found.state == "running" else found.state)
+
+
+@store_app.command("worker")
+def worker(
+    org: Organization,
+    once: Annotated[bool, typer.Option("--once", help="Stop when nothing waits.")] = False,
+    root: Annotated[
+        Path | None,
+        typer.Option("--root", exists=True, file_okay=False,
+                     help="Folder that `dir:` jobs may name folders of."),
+    ] = None,
+    timeout: Annotated[int, typer.Option(min=1, help="Seconds for one scan.")] = 600,
+    memory: Annotated[int, typer.Option(min=256, help="Memory for one scan, in MB.")] = 2048,
+) -> None:
+    """Scan what was submitted in an organization, one job after the other."""
+    with _errors(), connect() as database:
+        process = Worker(
+            JobQueue(OrgStore(database, org)), root=root,
+            limits=Limits(seconds=timeout, memory_mb=memory),
+        )
+        for number in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(number, lambda *_: process.stop.set())
+        process.run(
+            once=once, report=lambda line: console.print(line, soft_wrap=True, highlight=False)
+        )
 
 
 @store_app.command("push")
@@ -151,14 +257,17 @@ def export(
         typer.Option("--at", help="Time with zone: the run that was the latest one then."),
     ] = None,
     environment: Annotated[
-        str, typer.Option("--environment", "-e", help="With --at.")
+        str, typer.Option("--environment", "-e", help="With --at and --latest.")
     ] = "default",
+    latest: Annotated[
+        bool, typer.Option("--latest", help="The latest run that analyzed every source file.")
+    ] = False,
 ) -> None:
     """Get a stored result back, by run or by time, as JSON of `aibom scan -o`."""
     with _errors():
-        if (run is None) == (at is None):
-            raise StoreError("give either --run or --at")
-        moment = None
+        if (run is not None) + (at is not None) + latest != 1:
+            raise StoreError("give one of --run, --at and --latest")
+        moment = datetime.now(timezone.utc) if latest else None
         if at is not None:
             try:
                 moment = datetime.fromisoformat(at.replace("Z", "+00:00"))
@@ -168,7 +277,7 @@ def export(
             store = OrgStore(database, org)
             chosen = run or ""
             if moment is not None:
-                chosen = store.run_at(project, moment, environment=environment)
+                chosen = store.run_at(project, moment, environment=environment, complete=latest)
             document = store.restore(project, chosen)
         output.write_text(json.dumps(document, indent=2, ensure_ascii=False), encoding="utf-8")
     if analysis_quality(Inventory.model_validate(document)).status is not AnalysisStatus.COMPLETE:

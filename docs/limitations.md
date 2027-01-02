@@ -381,7 +381,11 @@ text can confirm that it is the one in use. Read a report before publishing it.
   are computed from the content, and nothing proves where the content comes from.
 - "The state at a time" is the latest *scan* up to then, by the clock of the machine that
   scanned. An incomplete scan counts as well and is marked as such.
-- Results stay until an administrator removes them; there is no command for it yet.
+- A worker limits a scan by a process with limits, not by a container. The scanner runs
+  nothing of what it scans, but git handles the repository in the same process group and
+  with the network of the worker. Run the worker in a container of its own for more.
+- The memory limit is per process, and the limit of all files together is the one for
+  cloned repositories. A member of an organization can falsify the progress of its jobs.
 - File names, component names and redacted code lines are stored, see above.
 
 ## Scan cache

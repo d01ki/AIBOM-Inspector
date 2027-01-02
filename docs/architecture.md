@@ -108,6 +108,11 @@ judgement of its own.
 - A result is one `runs` row and one composition (`snapshots` and the tables below it),
   which every run with the same `snapshot_id` shares.
 
+- `jobs.py` is the queue, a table: `SKIP LOCKED` gives a job to one worker, and a lease
+  that is checked in the transaction of the result keeps a lost worker from storing.
+- `worker.py` starts `scan_process.py` for each job, which calls the same `run_scan`.
+- `prune()` in the database is the only way to delete, by the period of the owner.
+
 The web API does not read or write the store, because it does not know who is asking.
 
 ## Detector boundary

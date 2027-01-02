@@ -64,13 +64,71 @@ environment. `history` tells "0 findings" from "findings not recorded" (a result
 
 Exit codes: 0 done, 2 error (not found, no access, no database, not a result).
 
+`--latest` takes the latest scan that analyzed every source file. A failed scan is never
+stored, and one that is incomplete does not take the place of a complete one here.
+
+## Let a worker scan
+
+Instead of scanning and pushing yourself, put a job into the queue of the organization:
+
+```bash
+aibom store submit https://github.com/owner/repo --ref main --org acme --project shop
+aibom store jobs --org acme
+aibom store cancel JOB_ID --org acme
+```
+
+and run one or more workers, as a login of that organization:
+
+```bash
+aibom store worker --org acme --timeout 600 --memory 2048
+```
+
+| State | Meaning |
+|---|---|
+| `queued` | waits, also between two attempts |
+| `running` | a worker has it |
+| `succeeded` | stored, every source file was analyzed |
+| `incomplete` | stored, but some source files could not be analyzed |
+| `failed` | nothing stored; `reason` says why |
+| `cancelled` | nothing stored |
+
+- A source is a repository on the hosts that the web API allows too, or `dir:NAME`, a
+  folder below the one given to the worker by `--root`. Without `--root`, no local folder
+  can be read.
+- `source_unavailable`, `timeout` and `worker_lost` are tried again, after 30, 60, ...
+  seconds, up to `--attempts` (3). Other reasons would repeat and end the job:
+  `source_invalid`, `memory_limit`, `size_limit`, `scan_failed`, `result_refused`.
+- The same scan waits only once, however often it is submitted.
+- Each scan is a process of its own, without the database address or other variables of
+  the worker, with limits for time, memory and file size. Its folder is removed when it
+  ends, fails, is cancelled or runs out of time. If the worker itself is killed, the scan
+  stops as well, and the next worker on that machine removes the folder.
+- A worker that was silent for 60 seconds loses the job and can no longer store it.
+- Scans are offline: no `--resolve`, no `--vulns`, and no agent identity analysis.
+
+Workers need Linux.
+
+## How long results stay
+
+Without a period, for ever. The owner sets one; any member, for example a daily job, then
+removes what is older:
+
+```bash
+aibom store retention acme 365      # as the owner; 0 keeps everything
+aibom store prune --org acme
+```
+
+Age counts from the arrival in the store. The latest complete run of each environment
+stays, however old it is.
+
 ## Who sees what
 
 - A login sees organizations it was granted, and nothing of others. PostgreSQL checks
   this for every row (row-level security), so it holds for direct SQL as well.
 - An organization that does not exist and one that is not open to the login give the same
   error.
-- Logins can read and add. They cannot change or delete what is stored.
+- Logins can read and add. They cannot change results, and remove them only by `prune`, by
+  the period that the owner set. They can change the progress of jobs.
 - A superuser or a login with `BYPASSRLS` is refused for `push`, `history` and `export`,
   because PostgreSQL would not check it.
 - Do not make ordinary logins members of the owner's role.
@@ -79,7 +137,7 @@ Exit codes: 0 done, 2 error (not found, no access, no database, not a result).
 
 Organizations, projects, environments, runs, compositions, components and their declared
 versions, relationships, evidence (file, line, redacted line), findings, and the agent
-analysis if the scan had one. Prompt texts, full source and local paths are not. Values go
+analysis if the scan had one. Jobs keep the source, the ref and a reason code. Prompt texts, full source and local paths are not. Values go
 through the redaction of the scanner again, so this also applies to older files.
 
 What it cannot do: [limitations](limitations.md#result-store).

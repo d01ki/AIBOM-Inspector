@@ -22,11 +22,15 @@ if TYPE_CHECKING:
 DATABASE_URL = "AIBOM_DATABASE_URL"
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 _LOCK = 4_120_260_101  # any constant; keeps two migrations from running at once
-#: What a login may do.  There is no UPDATE and no DELETE: history does not change.
+#: What a login may do.  There is no DELETE, and UPDATE only for the progress of a job.
 _READ = ("organizations", "schema_migrations")
 _APPEND = (
     "projects", "environments", "assets", "asset_versions", "snapshots", "snapshot_components",
-    "snapshot_relationships", "snapshot_signals", "evidence", "runs",
+    "snapshot_relationships", "snapshot_signals", "evidence", "runs", "jobs",
+)
+_PROGRESS = (
+    "state", "attempts", "not_before", "cancel_requested", "lease", "lease_until", "reason",
+    "run_id", "finished_at",
 )
 
 
@@ -119,6 +123,13 @@ def migrate(connection: psycopg.Connection[Any]) -> list[str]:
                 (step.version, step.name, step.checksum),
             )
             done.append(f"{step.version:04d}_{step.name}")
+    if done:  # members from before need the rights to what is new
+        with connection.transaction():
+            for (login,) in connection.execute(
+                "SELECT DISTINCT m.login::text FROM aibom.memberships m"
+                " JOIN pg_roles r ON r.rolname = m.login"
+            ).fetchall():
+                _grant_tables(connection, login)
     return done
 
 
@@ -169,7 +180,6 @@ def create_organization(connection: psycopg.Connection[Any], slug: str) -> bool:
 
 def grant(connection: psycopg.Connection[Any], slug: str, login: str) -> None:
     """Let a database login open an organization, to read it and to add to it."""
-    sql = driver().sql
     check_schema(connection)
     role = connection.execute(
         "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = %s", (login,)
@@ -178,7 +188,6 @@ def grant(connection: psycopg.Connection[Any], slug: str, login: str) -> None:
         raise NotFound(f"the database has no login '{login}'")
     if role[0]:
         raise StoreError(f"'{login}' is not bound by row-level security; use an ordinary login")
-    who = sql.Identifier(login)
     with connection.transaction():
         found = connection.execute(
             "INSERT INTO aibom.memberships (org_id, login)"
@@ -188,17 +197,37 @@ def grant(connection: psycopg.Connection[Any], slug: str, login: str) -> None:
         )
         if found.rowcount != 1:
             raise NotFound(f"no organization '{slug}'")
-        for statement, tables in (("SELECT", _READ), ("SELECT, INSERT", _APPEND)):
-            names = sql.SQL(", ").join(sql.Identifier("aibom", table) for table in tables)
-            connection.execute(
-                sql.SQL("GRANT {} ON {} TO {}").format(sql.SQL(statement), names, who)
-            )
-        connection.execute(sql.SQL("GRANT USAGE ON SCHEMA aibom TO {}").format(who))
+        _grant_tables(connection, login)
+
+
+def _grant_tables(connection: psycopg.Connection[Any], login: str) -> None:
+    sql = driver().sql
+    who = sql.Identifier(login)
+    for statement, tables in (("SELECT", _READ), ("SELECT, INSERT", _APPEND)):
+        names = sql.SQL(", ").join(sql.Identifier("aibom", table) for table in tables)
         connection.execute(
-            sql.SQL(
-                "GRANT EXECUTE ON FUNCTION aibom.is_member(uuid), aibom.current_org() TO {}"
-            ).format(who)
+            sql.SQL("GRANT {} ON {} TO {}").format(sql.SQL(statement), names, who)
         )
+    columns = sql.SQL(", ").join(sql.Identifier(name) for name in _PROGRESS)
+    connection.execute(sql.SQL("GRANT UPDATE ({}) ON aibom.jobs TO {}").format(columns, who))
+    connection.execute(sql.SQL("GRANT USAGE ON SCHEMA aibom TO {}").format(who))
+    connection.execute(
+        sql.SQL(
+            "GRANT EXECUTE ON FUNCTION aibom.is_member(uuid), aibom.current_org(),"
+            " aibom.prune() TO {}"
+        ).format(who)
+    )
+
+
+def set_retention(connection: psycopg.Connection[Any], slug: str, days: int | None) -> None:
+    """How long results of an organization are kept; None keeps them."""
+    check_schema(connection)
+    if days is not None and not 1 <= days <= 36500:
+        raise StoreError("the period must be 1 to 36500 days")
+    if connection.execute(
+        "UPDATE aibom.organizations SET retention_days = %s WHERE slug = %s", (days, slug)
+    ).rowcount != 1:
+        raise NotFound(f"no organization '{slug}'")
 
 
 def revoke(connection: psycopg.Connection[Any], slug: str, login: str) -> bool:
