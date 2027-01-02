@@ -225,6 +225,15 @@ Inventory (run_scan) ──────────────►│  tool comp
 | `registry.py` | Operator-supplied approved-agent registry (P1) |
 | `sarif.py` | SARIF 2.1.0 log for privilege-drift additions (P1) |
 
+### One form for capabilities
+
+`capability.py` translates the operations of the inventory (`ToolCapability`,
+`ToolIngestion`) and of the agent security report (`ToolOperation`, MCP connections,
+delegations, verdicts) into `AgentProfile -> ToolProfile -> Capability`. It detects
+nothing itself, and turns what an analysis could not read into a `Gap`.
+`capability_drift.py` compares two such lists. New detectors extend the sources; only a
+new *kind* needs an entry in the translation tables.
+
 ## Backward-compatibility risks
 
 - JSON consumers using strict `additionalProperties: false` must allow the new

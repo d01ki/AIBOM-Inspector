@@ -53,6 +53,7 @@ from aibom.agent_security.models import (
     ResolutionStatus,
     SecEvidence,
     SourceType,
+    ToolBinding,
     ToolOperation,
     UnknownItem,
     Verdict,
@@ -68,6 +69,7 @@ from aibom.detectors.python.parser import (
 )
 from aibom.detectors.python.prompt_flow import (
     _OPENAI_AGENT_CONSTRUCTORS,
+    _agent_binding,
     _bound_tools,
     tool_framework,
 )
@@ -454,6 +456,16 @@ class _Builder:
                 )
                 continue
             tool_ids.append(self._tool_id(bound.name, bound.module.relative_path))
+        binding = _agent_binding(site.module, site.call, "python.prompt-flow.ast", self.project)
+        if binding.tools_unresolved:
+            self.report.unknowns.append(
+                UnknownItem(
+                    subject=f"{agent_id}:tools",
+                    reason="tool_list_unresolved",
+                    detail="some tools of this agent could not be read from the code",
+                    evidence=evidence,
+                )
+            )
 
         mcp_tool_ids: list[str] = []
         for connection in agent_connections(
@@ -490,6 +502,12 @@ class _Builder:
             identity_id=identity_id,
             identity_source_type=identity_source,
             tool_ids=tool_ids,
+            binding=ToolBinding(
+                tool_refs=binding.tool_refs,
+                tool_approvals=binding.tool_approvals,
+                capabilities=binding.capabilities,
+                ingestions=binding.ingestions,
+            ),
             mcp_tool_ids=mcp_tool_ids,
             external_input=self._external_input(site),
             management_status=self._management_status(agent_id, site.source),
@@ -519,6 +537,16 @@ class _Builder:
             self._tool_id(tool.name, tool.file)
             for tool in server.tools
             if connection.exposes(tool.name)
+        ]
+
+    def _asking(self, connection: Connection) -> list[str]:
+        server = self._server(connection.server_id)
+        if server is None or connection.approval != "per_tool":
+            return []
+        return [
+            self._tool_id(tool.name, tool.file)
+            for tool in server.tools
+            if tool.name in connection.approval_tools
         ]
 
     def _server_identity(self, server: ServerDef) -> str | None:
@@ -553,6 +581,7 @@ class _Builder:
                     filter_status=connection.filter_status,
                     approval=connection.approval,
                     exposed_tool_ids=exposed,
+                    approval_tool_ids=self._asking(connection),
                     unresolved_reason=connection.unresolved_reason,
                     evidence=connection.evidence,
                 )

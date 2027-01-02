@@ -391,6 +391,48 @@ def test_repository_compare_includes_agent_privileges_when_mapped() -> None:
     assert any(c["gates"] for c in priv["report"]["changes"])
 
 
+def test_repository_compare_says_what_agents_can_do() -> None:
+    example = PRIV.parent / "capability-drift"
+
+    @contextmanager
+    def clone(_url: str, *, ref: str | None = None) -> Iterator[Path]:
+        yield example / ("candidate" if ref == "head" else "baseline")
+
+    app = create_app()
+    app.dependency_overrides[get_cloner] = lambda: clone
+    body = TestClient(app).post(
+        "/api/diff",
+        json={"repo_url": "https://github.com/o/r", "base_ref": "base", "head_ref": "head"},
+    ).json()
+    report = body["capabilities"]
+    assert body["components_identical"] is True
+    assert {c["kind"] for c in report["changes"]} == {"access_changed", "approval_weakened"}
+    assert str(example) not in json.dumps(report)
+
+
+def test_a_broken_manifest_is_not_reported_as_no_capability_change(tmp_path: Path) -> None:
+    (tmp_path / "aibom-identity.yaml").write_text("agents: 3\n", encoding="utf-8")
+
+    @contextmanager
+    def clone(_url: str, *, ref: str | None = None) -> Iterator[Path]:
+        yield tmp_path
+
+    app = create_app()
+    app.dependency_overrides[get_cloner] = lambda: clone
+    body = TestClient(app).post(
+        "/api/diff",
+        json={"repo_url": "https://github.com/o/r", "base_ref": "base", "head_ref": "head"},
+    ).json()
+    assert body["capabilities"]["status"] == "failed"
+    assert body["capabilities"]["reason"]
+
+
+def test_the_demo_says_that_only_the_input_changed(client: TestClient) -> None:
+    body = client.post("/api/diff/demo").json()
+    assert body["drift"]["security_boundary_changed"] is True
+    assert body["capabilities"]["status"] == "no_change"
+
+
 def test_repository_compare_without_identity_manifest_is_not_evaluated(
     client: TestClient,
 ) -> None:

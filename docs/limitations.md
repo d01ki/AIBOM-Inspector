@@ -289,6 +289,28 @@ claim.
 - The symlink-escape test is skipped on Windows hosts without symlink
   privilege; the containment check itself is platform-independent.
 
+## Capability comparison
+
+`aibom diff --capabilities` only orders and compares what the other analyses found, so
+their limits above apply. In addition:
+
+- The target is known for boto3 calls: the bucket, and the key or its fixed start when
+  that is written in the call (`Key=f"team/{name}"`). A start that is put together
+  elsewhere is not followed, and files, commands, URLs and mail recipients have no
+  target. Widening one of those is not shown.
+- Outside boto3, an operation counts when a parameter of the tool reaches it. Reading
+  local files is not an operation yet.
+- A tool whose code is not in the repository, such as `HostedMCPTool`, is listed for
+  review when it is added. A change in its settings is not compared.
+- An agent without a variable is known by its tools. If two such agents in one file
+  both change, they can be paired the wrong way round. Renaming an agent and changing
+  its tools at once reads as one agent removed and one added.
+- Approval is the setting in the code: `needs_approval`, `needsApproval`,
+  `toolApproval` and a literal `require_approval`. Whether a person really looks at the
+  request is not known, and other frameworks' settings read as `null`.
+- Effective permissions and executions are never checked; those fields exist so that
+  they are not mistaken for the policy evaluation.
+
 ## Confidential text in reports
 
 Redaction works on patterns. It can miss a credential in a form it does not know

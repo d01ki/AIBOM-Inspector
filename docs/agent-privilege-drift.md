@@ -184,6 +184,8 @@ called.
 * `aibom scan … --identity-manifest M -o inv.json` adds one top-level key,
   `agent_security`; every existing inventory key is unchanged.
 * `aibom diff … --agent-privileges -o drift.json` adds `agent_privileges`.
+* `aibom diff … --capabilities` compares what the tools do, with or without a policy
+  ([usage](usage.md#what-an-agent-can-do-before-and-after)).
 * CycloneDX, SARIF and the HTML report are unchanged.
 * The report (`schema_version: "1.0"`) contains `scope` (what was and was not
   evaluated), `agents`, `identities`, `policies`, `permissions`, `operations`,

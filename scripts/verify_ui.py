@@ -296,6 +296,52 @@ def _revision_checks(page: Any, port: int) -> tuple[dict[str, Any], list[str]]:
     return checks, failures
 
 
+def _capability_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any], list[str]]:
+    """ "What agents can do": a row per change, the review marked, no markup from names."""
+    from aibom.agent_security.analyzer import analyze
+    from aibom.capability_drift import compare_capabilities
+    from aibom.service import run_scan
+
+    example = ROOT / "examples" / "capability-drift"
+    sides = {}
+    for name in ("baseline", "candidate", "unreadable"):
+        inventory = run_scan(example / name).inventory
+        sides[name] = (inventory, analyze(example / name, inventory))
+    checks: dict[str, Any] = {}
+    failures: list[str] = []
+    page.set_viewport_size({"width": 1280, "height": 1000})
+    for name, tainted in (("candidate", False), ("unreadable", False), ("candidate", True)):
+        (old, old_agents), (new, new_agents) = sides["baseline"], sides[name]
+        report = compare_capabilities(old, new, old_agents, new_agents).model_dump(mode="json")
+        sent = _taint(report) if tainted else report
+
+        # Playwright passes the request as a second argument, so `sent` is keyword-only.
+        def fulfill(route: Any, *, sent: Any = sent) -> None:
+            response = route.fetch()
+            route.fulfill(response=response, json={**response.json(), "capabilities": sent})
+
+        page.route("**/api/diff/demo*", fulfill)
+        page.goto(f"http://127.0.0.1:{port}/#compare")
+        page.locator("#compareDemoPy").click()
+        page.wait_for_selector("#capabilityChanges", timeout=60_000)
+        page.unroute("**/api/diff/demo*")
+        rows = page.locator("#capabilityChanges tbody tr").all_inner_texts()
+        key = name + ("_tainted" if tainted else "")
+        checks[key] = rows
+        if len(rows) != len(report["changes"]):
+            failures.append(f"capabilities: {len(rows)} rows for {len(report['changes'])} changes")
+        if tainted and page.locator("[data-pwned]").count():
+            failures.append("capabilities: repository data rendered as markup")
+        if not tainted:
+            marked = all("review required" in row.lower() for row in rows)
+            if marked != (name == "unreadable"):
+                failures.append(f"capabilities: {name} review marks are wrong: {rows}")
+            page.locator("#compareCapabilities").screenshot(
+                path=str(out / f"ui-{DEMOS}-capabilities-{name}.png")
+            )
+    return checks, failures
+
+
 def _graph_checks(page: Any, host: str, legend: str, detail: str) -> dict[str, Any]:
     """Count nodes/edges/arrows in one graph and read the best-connected node's panel."""
     checks: dict[str, Any] = {
@@ -395,6 +441,9 @@ def run_demos(out: Path) -> int:
             failures += problems
             checks, problems = _revision_checks(page, port)
             report["checks"]["revisions"] = checks
+            failures += problems
+            checks, problems = _capability_checks(page, port, out)
+            report["checks"]["capabilities"] = checks
             failures += problems
             checks, problems = _injection_checks(page, port)
             report["checks"]["injection"] = checks

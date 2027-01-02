@@ -20,6 +20,7 @@ from rich.table import Table
 from aibom import __version__
 from aibom.agent_security.analyzer import analyze as analyze_agents
 from aibom.agent_security.drift import compare_reports as compare_privileges
+from aibom.agent_security.manifest import DEFAULT_MANIFEST
 from aibom.agent_security.models import AgentSecurityReport
 from aibom.agent_security.render import render_drift as render_privilege_drift
 from aibom.agent_security.render import render_report as render_agent_report
@@ -32,6 +33,7 @@ from aibom.agent_security.scenario import (
     write_artifacts,
 )
 from aibom.cache import CacheLocationError, ScanCache
+from aibom.capability_drift import CapabilityDriftReport, compare_capabilities
 from aibom.compliance.minimum_elements import (
     ElementOrigin,
     ElementStatus,
@@ -893,6 +895,15 @@ def diff_scans(
         bool,
         typer.Option("--quiet", "-q", help="Suppress the drift summary table."),
     ] = False,
+    capabilities: Annotated[
+        bool,
+        typer.Option(
+            "--capabilities",
+            help="Also compare what each agent's tools do (read, write, delete, execute, "
+            "network, export, delegate), on what, and whether a person is asked first. "
+            "Adds 'capabilities' to --output.",
+        ),
+    ] = False,
     agent_privileges: Annotated[
         bool,
         typer.Option(
@@ -905,7 +916,8 @@ def diff_scans(
         str,
         typer.Option(
             "--identity-manifest",
-            help="Manifest path relative to each revision (used with --agent-privileges).",
+            help="Manifest path relative to each revision (used with --agent-privileges "
+            "and --capabilities).",
         ),
     ] = "aibom-identity.yaml",
     agent_registry: Annotated[
@@ -945,35 +957,51 @@ def diff_scans(
     _close_cache(cache)
     report = compare_scan_results(baseline_result, candidate_result)
     privilege_report = None
-    if agent_privileges:
-        manifest = Path(identity_manifest)
+    capability_report = None
+    if agent_privileges or capabilities:
+        # Policies are optional for --capabilities, unless a manifest was named.
+        manifest = (
+            Path(identity_manifest)
+            if agent_privileges or identity_manifest != DEFAULT_MANIFEST
+            else None
+        )
         before = _agent_security_or_exit(
             baseline, baseline_result.inventory, manifest, agent_registry
         )
         after = _agent_security_or_exit(
             candidate, candidate_result.inventory, manifest, agent_registry
         )
-        privilege_report = compare_privileges(
-            before,
-            after,
-            bom_identical=report.bom.identical if report.bom else None,
-            bom_differences=(
-                [*report.bom.added, *report.bom.removed, *report.bom.changed]
-                if report.bom
-                else []
-            ),
-            retest_command=f"aibom diff {baseline} {candidate} --agent-privileges",
-        )
+        if capabilities:
+            capability_report = compare_capabilities(
+                baseline_result.inventory, candidate_result.inventory, before, after
+            )
+        if agent_privileges:
+            privilege_report = compare_privileges(
+                before,
+                after,
+                bom_identical=report.bom.identical if report.bom else None,
+                bom_differences=(
+                    [*report.bom.added, *report.bom.removed, *report.bom.changed]
+                    if report.bom
+                    else []
+                ),
+                retest_command=f"aibom diff {baseline} {candidate} --agent-privileges",
+            )
 
     if not quiet:
         _render_drift(report)
+        if capability_report is not None:
+            _render_capabilities(capability_report)
         if privilege_report is not None:
             render_privilege_drift(console, privilege_report)
     if output is not None:
         payload = report.model_dump_json(indent=2)
-        if privilege_report is not None:
+        if privilege_report is not None or capability_report is not None:
             merged = json.loads(payload)
-            merged["agent_privileges"] = privilege_report.model_dump(mode="json")
+            if capability_report is not None:
+                merged["capabilities"] = capability_report.model_dump(mode="json")
+            if privilege_report is not None:
+                merged["agent_privileges"] = privilege_report.model_dump(mode="json")
             payload = json.dumps(merged, indent=2, ensure_ascii=False)
         _write_or_exit(output, payload, "AIBOM drift report")
     if agent_sarif is not None:
@@ -998,6 +1026,15 @@ def diff_scans(
         and any(
             change.gates and Severity(change.severity).rank >= threshold.rank
             for change in privilege_report.changes
+        )
+    ):
+        raise typer.Exit(code=1)
+    if (
+        threshold is not None
+        and capability_report is not None
+        and any(
+            change.gates and Severity(change.severity).rank >= threshold.rank
+            for change in capability_report.changes
         )
     ):
         raise typer.Exit(code=1)
@@ -1271,6 +1308,34 @@ def _render_minimum_elements(report: MinimumElementsReport, *, detailed: bool = 
         f"[dim]{report.components} component(s), {report.transitive_components} transitive · "
         f"{report.document_format}[/dim]"
     )
+
+
+_CAPABILITY_STATUS = {
+    "changed": "[yellow]Agent capabilities changed[/yellow]",
+    "review_required": "[yellow]Agent capabilities need a review[/yellow]",
+    "no_change": "[green]Agent capabilities unchanged[/green]",
+    "no_change_found": "[yellow]No capability change found in what could be read[/yellow]",
+}
+
+
+def _render_capabilities(report: CapabilityDriftReport) -> None:
+    console.print(f"\n{_CAPABILITY_STATUS[report.status]}")
+    for change in report.changes:
+        name = change.kind.replace("_", " ")
+        where = " / ".join(filter(None, [change.agent, change.tool]))
+        console.print(
+            f"  {change.severity.upper()} [bold]{name}[/bold] {escape(where)}", soft_wrap=True
+        )
+        console.print(f"    {escape(change.description)}", soft_wrap=True)
+        if change.before or change.after:
+            before, after = (", ".join(side) or "none" for side in (change.before, change.after))
+            console.print(f"    [dim]{escape(f'{before} -> {after}')}[/dim]", soft_wrap=True)
+        cited = change.after_evidence or change.before_evidence
+        if cited:
+            refs = ", ".join(dict.fromkeys(item.ref() for item in cited))
+            console.print(f"    [dim]{escape(refs)}[/dim]", soft_wrap=True)
+    for item in report.incomplete:
+        console.print(f"  [dim]Not read in the candidate: {escape(item)}[/dim]", soft_wrap=True)
 
 
 def _render_drift(report: DriftReport) -> None:

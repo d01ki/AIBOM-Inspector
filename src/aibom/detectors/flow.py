@@ -168,6 +168,10 @@ def capability_evidence(
     )
 
 
+#: Whether a person is asked before a tool runs.  None: it could not be read.
+REQUIRED, CONDITIONAL, NOT_REQUIRED = "required", "conditional", "not_required"
+
+
 #: What the model decides, and what follows, for the SDK tools that act without a
 #: function of the project holding the operation: kind, impact, severity, input.
 SDK_SHELL = (
@@ -198,7 +202,7 @@ def sdk_capability(
     tool_name: str,
     operation: str,
     action: tuple[str, str, str, str],
-    approval_required: bool,
+    approval: str | None,
 ) -> ToolCapability:
     """The operation an SDK tool performs, cited where the tool is constructed."""
     kind, impact, severity, parameter = action
@@ -209,7 +213,8 @@ def sdk_capability(
         impact=impact,
         severity=severity,
         controlled_parameters=[parameter],
-        approval_required=approval_required,
+        approval_required=approval == REQUIRED,
+        approval=approval,
         source_evidence=[
             capability_evidence(
                 file, span, detector_id, tool_name=tool_name, kind=kind, operation=operation

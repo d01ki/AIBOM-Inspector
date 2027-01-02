@@ -14,9 +14,12 @@ from dataclasses import dataclass
 
 from aibom.detectors.base import ScanContext
 from aibom.detectors.flow import (
+    CONDITIONAL,
     EXTERNAL_CONTENT,
     EXTERNAL_FETCH,
     FIXED_HOST,
+    NOT_REQUIRED,
+    REQUIRED,
     SDK_COMPUTER,
     SDK_PATCH,
     SDK_SHELL,
@@ -157,6 +160,8 @@ class _AgentBinding:
     capabilities: list[ToolCapability]
     ingestions: list[ToolIngestion]
     site: str
+    tools_unresolved: bool
+    tool_approvals: dict[str, str | None]
     #: constructor locations, when the sink call is not the constructor itself
     evidence: list[Evidence]
 
@@ -232,6 +237,8 @@ class PromptFlowPythonDetector:
             capabilities=[item.model_copy(deep=True) for item in binding.capabilities],
             ingestions=[item.model_copy(deep=True) for item in binding.ingestions],
             agent_site=binding.site,
+            tools_unresolved=binding.tools_unresolved,
+            tool_approvals=dict(binding.tool_approvals),
             data_flow_path=[*trace.steps, sink_step],
             source_evidence=evidence,
             detector_ids=[self.detector_id],
@@ -1066,6 +1073,20 @@ def _agent_binding(
         capabilities=[*_bound_tool_capabilities(tools, detector_id, project), *sdk_tools],
         ingestions=ingestions,
         site=call_site(site_module.relative_path, _span(site_call)),
+        tool_approvals={
+            **dict.fromkeys(
+                name
+                for owner, constructor in owners
+                for name in other_sdk_tools(owner, constructor, project)
+            ),
+            **{item.tool_name: item.approval for item in sdk_tools},
+            **{
+                tool.name: tool_approval(tool.module, tool.function) if tool.function else None
+                for tool in tools
+            },
+        },
+        tools_unresolved=not owners
+        or any(tools_unresolved(owner, constructor, project) for owner, constructor in owners),
         evidence=[
             binding_evidence(owner.relative_path, _span(constructor), detector_id)
             for owner, constructor in owners
@@ -1149,6 +1170,53 @@ def _bound_tools(
     return found
 
 
+def tools_unresolved(
+    module: PythonModule, call: ast.Call, project: ProjectIndex | None
+) -> bool:
+    """Whether ``call`` may bind tools that :func:`_bound_tools` does not return."""
+    expression = argument_node(call, ("tools",))
+    if expression is None:
+        return any(keyword.arg is None for keyword in call.keywords)
+    if isinstance(expression, ast.Constant) and expression.value is None:
+        return False
+    located = _dereference_sequence_anywhere(module, expression, project)
+    if located is None:
+        return True
+    owner, sequence = located
+    for item in sequence.elts:
+        if owner.qualified_name(item) is not None:
+            continue
+        if isinstance(item, ast.Call):
+            name = owner.qualified_name(item.func) or ""
+            # The SDK's own tools, and another agent offered as a tool.
+            if name.startswith("agents.") or name.endswith(".as_tool"):
+                continue
+        return True
+    return False
+
+
+def other_sdk_tools(
+    module: PythonModule, call: ast.Call, project: ProjectIndex | None
+) -> list[str]:
+    """SDK tools given to ``call`` whose effect is not known, such as ``HostedMCPTool``."""
+    located = _dereference_sequence_anywhere(
+        module, argument_node(call, ("tools",)) or ast.Constant(value=None), project
+    )
+    if located is None:
+        return []
+    owner, sequence = located
+    names = [
+        owner.qualified_name(item.func) or ""
+        for item in sequence.elts
+        if isinstance(item, ast.Call)
+    ]
+    return [
+        name.rsplit(".", 1)[-1]
+        for name in names
+        if name.startswith("agents.") and name not in _WEB_SEARCH_TOOLS and name not in _SDK_TOOLS
+    ]
+
+
 def _resolve_tool(
     module: PythonModule, item: ast.AST, name: str, project: ProjectIndex | None
 ) -> _BoundTool:
@@ -1215,9 +1283,10 @@ def _bound_tool_capabilities(
             chain=[],
             visited=set(),
         )
-        if _approval_required(tool.module, tool.function):
-            for capability in capabilities:
-                capability.approval_required = True
+        approval = tool_approval(tool.module, tool.function)
+        for capability in capabilities:
+            capability.approval = approval
+            capability.approval_required = approval == REQUIRED
         found.extend(capabilities)
     return found
 
@@ -1253,7 +1322,7 @@ def _sdk_capabilities(
                     tool_name=name,
                     operation=qualified,
                     action=_SDK_TOOLS[qualified],
-                    approval_required=_always_asks(tool_module, constructor),
+                    approval=_sdk_approval(tool_module, constructor),
                 )
             )
     return found
@@ -1296,18 +1365,47 @@ def _always_asks(module: PythonModule, call: ast.Call) -> bool:
     )
 
 
-def _approval_required(
+def _sdk_approval(module: PythonModule, call: ast.Call) -> str | None:
+    """The approval setting of an SDK tool that is constructed here."""
+    if _always_asks(module, call):
+        return REQUIRED
+    if any(keyword.arg is None for keyword in call.keywords):
+        return None
+    state = _approval_setting(module, argument_node(call, ("needs_approval",)))
+    # Required, but ``on_approval`` may answer in place of a person.
+    return CONDITIONAL if state == REQUIRED else state
+
+
+def tool_approval(
     module: PythonModule, function: ast.FunctionDef | ast.AsyncFunctionDef
-) -> bool:
+) -> str | None:
     """``@function_tool(needs_approval=True)``; a callable may still say no."""
     for decorator in function.decorator_list:
-        if (
-            isinstance(decorator, ast.Call)
-            and module.qualified_name(decorator.func) in _OPENAI_TOOL_DECORATORS
-        ):
-            value = argument_node(decorator, ("needs_approval",))
-            return isinstance(value, ast.Constant) and value.value is True
-    return False
+        call = decorator if isinstance(decorator, ast.Call) else None
+        if module.qualified_name(call.func if call else decorator) not in _OPENAI_TOOL_DECORATORS:
+            continue
+        if call is None:
+            return NOT_REQUIRED
+        if any(keyword.arg is None for keyword in call.keywords):
+            return None
+        return _approval_setting(module, argument_node(call, ("needs_approval",)))
+    return None
+
+
+def _approval_setting(module: PythonModule, node: ast.AST | None) -> str | None:
+    if node is None:
+        return NOT_REQUIRED
+    resolved = ValueResolver(module, exact=True).resolve(node)
+    if resolved.resolved:
+        if resolved.value is True:
+            return REQUIRED
+        return NOT_REQUIRED if resolved.value in (False, None) else None
+    if isinstance(node, ast.Lambda) or (
+        isinstance(node, ast.Name)
+        and any(info.name == node.id for info in module.functions.values())
+    ):
+        return CONDITIONAL
+    return None
 
 
 def _ingestions(

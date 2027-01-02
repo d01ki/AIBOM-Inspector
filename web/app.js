@@ -1635,6 +1635,7 @@ function renderCompare(body, demo) {
   $("pathChanges").querySelectorAll(".path-node").forEach((node) => {
     node.addEventListener("click", () => showNode(node));
   });
+  $("compareCapabilities").innerHTML = capabilityChangesHtml(body.capabilities);
   const priv = body.agent_privileges;
   $("comparePrivileges").innerHTML = priv && priv.status === "evaluated"
     ? `<h3 class="subhead">Agent permission changes</h3>`
@@ -1652,6 +1653,40 @@ function renderCompare(body, demo) {
   setCompareStatus(
     `${changes.length} change(s) between ${revisionLabel(drift.baseline_target)} and `
     + `${revisionLabel(drift.candidate_target)}.`, false);
+}
+
+const CAPABILITY_STATUS = {
+  no_change: "No agent capability changed.",
+  no_change_found: "No capability change was found in what could be read.",
+};
+
+// What each tool does, on what, and whether a person is asked first.
+function capabilityChangesHtml(report) {
+  if (!report) return "";
+  const head = `<h3 class="subhead">What agents can do</h3>`;
+  if (report.status === "failed") {
+    return head + `<p class="help">Not compared: ${esc(report.reason || "")}.</p>`;
+  }
+  const side = (items) => items.length
+    ? items.map(item => `<code>${esc(item)}</code>`).join("<br>") : "—";
+  const rows = (report.changes || []).map(change => {
+    const cited = change.after_evidence.length ? change.after_evidence : change.before_evidence;
+    return `<tr><td>${sevTag(change.severity)}</td>`
+      + `<td><strong>${esc(change.title)}</strong><br>${esc(change.description)}`
+      + `${change.confirmed ? "" : `<br><span class="evidence-tag">review required</span>`}</td>`
+      + `<td>${esc(change.agent)}${change.tool ? ` → <code>${esc(change.tool)}</code>` : ""}</td>`
+      + `<td>${side(change.before)}</td><td>${side(change.after)}</td>`
+      + `<td>${cited.map(item => esc(item.file + (item.line ? ":" + item.line
+        : item.pointer ? "#" + item.pointer : ""))).join("<br>") || "—"}</td></tr>`;
+  });
+  const missing = (report.incomplete || []).length
+    ? `<p class="help">Not read in the candidate: ${esc(report.incomplete.join("; "))}.</p>` : "";
+  if (!rows.length) {
+    return head + `<p class="help">${CAPABILITY_STATUS[report.status] || ""}</p>` + missing;
+  }
+  return head + `<div class="tablewrap"><table id="capabilityChanges"><thead><tr>`
+    + `<th>Severity</th><th>Change</th><th>Agent → tool</th><th>Before</th><th>After</th>`
+    + `<th>Evidence</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>` + missing;
 }
 
 function renderVerdicts(drift, privileges, demo) {

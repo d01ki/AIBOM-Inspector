@@ -27,6 +27,7 @@ from aibom.agent_security.drift import compare_reports as compare_privileges
 from aibom.agent_security.models import AgentSecurityReport
 from aibom.agent_security.safeio import InputError
 from aibom.agent_security.scenario import SCENARIOS, run_scenario, scenario_root
+from aibom.capability_drift import compare_capabilities
 from aibom.compliance.minimum_elements import evaluate_cyclonedx
 from aibom.demo import (
     crossfile_drift_demo_paths,
@@ -411,6 +412,9 @@ def create_app() -> FastAPI:
         payload["agent_privileges"] = _privilege_payload(
             payload, base_agents, head_agents, req
         )
+        payload["capabilities"] = _capability_payload(
+            baseline, candidate, base_agents, head_agents
+        )
         return payload
 
     @app.post("/api/diff/demo")
@@ -442,11 +446,18 @@ def create_app() -> FastAPI:
         baseline_path, candidate_path = pair
         prefix = f"built-in://{scenario}/{language}"
         candidate = run_scan(candidate_path, display_target=f"{prefix}/candidate")
+        other = "fixed" if fixed_revision else "baseline"
+        baseline = run_scan(baseline_path, display_target=f"{prefix}/{other}")
+        sides = [
+            (baseline, _agent_report(baseline_path, baseline, f"{prefix}/{other}")),
+            (candidate, _agent_report(candidate_path, candidate, f"{prefix}/candidate")),
+        ]
         if fixed_revision:
-            fixed = run_scan(baseline_path, display_target=f"{prefix}/fixed")
-            return _to_drift_payload(candidate, fixed)
-        baseline = run_scan(baseline_path, display_target=f"{prefix}/baseline")
-        return _to_drift_payload(baseline, candidate)
+            sides.reverse()
+        (old, old_agents), (new, new_agents) = sides
+        payload = _to_drift_payload(old, new)
+        payload["capabilities"] = _capability_payload(old, new, old_agents, new_agents)
+        return payload
 
     @app.post("/api/sarif")
     def sarif(
@@ -523,6 +534,20 @@ def _agent_report(
         return analyze_agents(path, result.inventory, display_target=label)
     except (InputError, FileNotFoundError) as exc:
         return str(exc)
+
+
+def _capability_payload(
+    baseline: ScanResult,
+    candidate: ScanResult,
+    before: AgentSecurityReport | str,
+    after: AgentSecurityReport | str,
+) -> dict[str, Any]:
+    """What the agents' tools do on both sides, or the reason it was not compared."""
+    if isinstance(before, str) or isinstance(after, str):
+        return {"status": "failed", "reason": before if isinstance(before, str) else str(after)}
+    return compare_capabilities(
+        baseline.inventory, candidate.inventory, before, after
+    ).model_dump(mode="json")
 
 
 def _privilege_payload(

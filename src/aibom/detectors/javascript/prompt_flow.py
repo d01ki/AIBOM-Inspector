@@ -18,9 +18,12 @@ from dataclasses import dataclass
 
 from aibom.detectors.base import ScanContext
 from aibom.detectors.flow import (
+    CONDITIONAL,
     EXTERNAL_CONTENT,
     EXTERNAL_FETCH,
     FIXED_HOST,
+    NOT_REQUIRED,
+    REQUIRED,
     SDK_COMPUTER,
     SDK_PATCH,
     SDK_SHELL,
@@ -157,7 +160,7 @@ class BoundTool:
     #: module defining the executor (differs from the agent's for imported tools)
     module: JsModule
     #: a person must approve every call
-    approval_required: bool = False
+    approval: str | None = None
 
 
 @dataclass(frozen=True)
@@ -169,6 +172,8 @@ class _AgentBinding:
     capabilities: list[ToolCapability]
     ingestions: list[ToolIngestion]
     site: str
+    tools_unresolved: bool
+    tool_approvals: dict[str, str | None]
     #: constructor locations, when the sink call is not the constructor itself
     evidence: list[Evidence]
 
@@ -243,6 +248,8 @@ class PromptFlowJavaScriptDetector:
             capabilities=[item.model_copy(deep=True) for item in binding.capabilities],
             ingestions=[item.model_copy(deep=True) for item in binding.ingestions],
             agent_site=binding.site,
+            tools_unresolved=binding.tools_unresolved,
+            tool_approvals=dict(binding.tool_approvals),
             data_flow_path=[*trace.steps, sink_step],
             source_evidence=evidence,
             detector_ids=[self.detector_id],
@@ -587,6 +594,17 @@ def _agent_binding(
         capabilities=[*_tool_capabilities(tools, detector_id, project), *sdk_tools],
         ingestions=_ingestions(owner, options, tools, detector_id, project),
         site=call_site(owner.relative_path, _span(constructor)),
+        tools_unresolved=_tools_unresolved(project, owner, options),
+        tool_approvals={
+            # Also those that the application runs itself, or that this cannot follow.
+            **{
+                name: _definition_approval(project, item_owner, node)
+                for item_owner, name, node in _tool_items(project, owner, options)
+                if _sdk_or_web(project, item_owner, node) is None
+            },
+            **{item.tool_name: item.approval for item in sdk_tools},
+            **{tool.name: tool.approval for tool in tools},
+        },
         evidence=evidence,
     )
 
@@ -635,11 +653,54 @@ def _bound_tools(
                 name=name,
                 execute=located[1],
                 module=located[0],
-                approval_required=_approval_required(project, owner, node)
-                or _call_approval(project, module, approvals, name),
+                approval=_tool_approval(
+                    _definition_approval(project, owner, node),
+                    _call_approval(project, module, approvals, name),
+                ),
             )
         )
     return found
+
+
+def _sdk_or_web(project: ProjectIndex | None, module: JsModule, node: Node) -> str | None:
+    """The name of an SDK tool that is described by what it is, not by its code."""
+    definition = _tool_definition(project, module, node)
+    name = definition[0].qualified_name(definition[1].callee) if definition else None
+    return name if name and (name in _SDK_TOOLS or _WEB_TOOLS.match(name)) else None
+
+
+def _tools_unresolved(
+    project: ProjectIndex | None, module: JsModule, options: ObjectExpr | None
+) -> bool:
+    """Whether the call may bind tools that :func:`_bound_tools` does not return."""
+    if options is None:
+        return True
+    value = _prop(options, "tools")
+    if value is None:
+        return any(prop.key is None for prop in options.properties)
+    owner, node = _resolve_anywhere(project, module, value)
+    if isinstance(node, ObjectExpr):
+        if any(prop.key is None for prop in node.properties):
+            return True
+    elif not isinstance(node, ArrayExpr):
+        return True
+    for item_owner, _, item in _tool_items(project, module, options):
+        if _tool_executor(project, item_owner, item) is not None:
+            continue
+        definition = _tool_definition(project, item_owner, item)
+        if definition is None:
+            return True
+        owner, call = definition
+        if _sdk_or_web(project, item_owner, item):
+            continue
+        settings = _options_object(owner, call)
+        # Without a function to run, the application answers the call itself.
+        if settings is None or any(
+            prop.key in {None, "execute", "handler", "func", "run"}
+            for prop in settings.properties
+        ):
+            return True
+    return False
 
 
 def _tool_items(
@@ -692,41 +753,77 @@ def _sdk_capabilities(
                 tool_name=qualified.rsplit(".", 1)[-1],
                 operation=qualified,
                 action=action,
-                approval_required=(
-                    settings is not None
-                    and _static_value(owner, _prop(settings, "needsApproval"), exact=True) is True
-                    # The callback may answer in place of a person, also one
-                    # that a spread brings in.
-                    and _prop(settings, "onApproval") is None
-                    and all(prop.key is not None for prop in settings.properties)
-                ),
+                approval=_sdk_approval(owner, settings),
             )
         )
     return found
 
 
-def _approval_required(project: ProjectIndex | None, module: JsModule, node: Node) -> bool:
-    """``tool({ needsApproval: true })``; a function may still say no."""
+def _sdk_approval(module: JsModule, settings: ObjectExpr | None) -> str | None:
+    if settings is None or any(prop.key is None for prop in settings.properties):
+        return None  # a spread can bring the callback with it
+    state = _approval_setting(None, module, settings)
+    # The callback may answer in place of a person.
+    return CONDITIONAL if state == REQUIRED and _prop(settings, "onApproval") else state
+
+
+def _approval_setting(
+    project: ProjectIndex | None, module: JsModule, options: ObjectExpr
+) -> str | None:
+    """``needsApproval`` of a tool definition; a function may still say no."""
+    node = _prop(options, "needsApproval")
+    if node is None:
+        spread = any(prop.key is None for prop in options.properties)
+        return None if spread else NOT_REQUIRED
+    value = _static_value(module, node, exact=True)
+    if isinstance(value, bool):
+        return REQUIRED if value else NOT_REQUIRED
+    _, resolved = _resolve_anywhere(project, module, node)
+    return CONDITIONAL if isinstance(resolved, FunctionNode) else None
+
+
+def _definition_approval(
+    project: ProjectIndex | None, module: JsModule, node: Node
+) -> str | None:
     definition = _tool_definition(project, module, node)
     if definition is None:
-        return False
+        return None
     owner, call = definition
     for argument in call.args:
         options_owner, options = _resolve_anywhere(project, owner, argument)
         if isinstance(options, ObjectExpr):
-            value = _prop(options, "needsApproval")
-            return _static_value(options_owner, value, exact=True) is True
-    return False
+            return _approval_setting(project, options_owner, options)
+    return None
+
+
+def _tool_approval(definition: str | None, call: str | None) -> str | None:
+    """A tool asks if its definition or the call that binds it says so."""
+    for state in (REQUIRED, CONDITIONAL, None):
+        if state in (definition, call):
+            return state
+    return NOT_REQUIRED
 
 
 def _call_approval(
     project: ProjectIndex | None, module: JsModule, approvals: Node | None, name: str
-) -> bool:
+) -> str | None:
     """``toolApproval: { name: "user-approval" }`` on the call that binds the tool."""
+    if approvals is None:
+        return NOT_REQUIRED
     owner, resolved = _resolve_anywhere(project, module, approvals)
     if not isinstance(resolved, ObjectExpr):
-        return False
-    return _static_value(owner, _prop(resolved, name), exact=True) == "user-approval"
+        return CONDITIONAL if isinstance(resolved, FunctionNode) else None
+    node = _prop(resolved, name)
+    if node is None:
+        spread = any(prop.key is None for prop in resolved.properties)
+        return None if spread else NOT_REQUIRED
+    value = _static_value(owner, node, exact=True)
+    if value == "user-approval":
+        return REQUIRED
+    _, setting = _resolve_anywhere(project, owner, node)
+    if isinstance(setting, FunctionNode):
+        return CONDITIONAL
+    return NOT_REQUIRED if isinstance(value, str) else None
 
 
 def _ingestions(
@@ -965,7 +1062,8 @@ def _tool_capabilities(
             tool, tool.module, tool.execute, controlled, detector_id, project, [], set()
         )
         for capability in capabilities:
-            capability.approval_required = tool.approval_required
+            capability.approval = tool.approval
+            capability.approval_required = tool.approval == REQUIRED
         found.extend(capabilities)
     return found
 
