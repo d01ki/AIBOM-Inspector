@@ -7,6 +7,7 @@ CycloneDX / HTML outputs, and the severity exit codes.
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -356,3 +357,26 @@ def test_no_lockfiles_flag_drops_transitive_components(tmp_path: Path) -> None:
     assert result.exit_code == 0
     entities = json.loads(out.read_text(encoding="utf-8"))["entities"]
     assert not any(e.get("dependency_scope") == "transitive" for e in entities)
+
+
+def test_with_findings_adds_what_agents_may_do(tmp_path: Path) -> None:
+    code = tmp_path / "code"
+    shutil.copytree(Path(__file__).parents[1] / "examples/capability-drift/candidate", code)
+
+    def scan(target: Path, *options: str) -> tuple[dict[str, object], str]:
+        out = tmp_path / "out.json"
+        done = CliRunner().invoke(app, ["scan", str(target), "-q", "-o", str(out), *options])
+        assert done.exit_code == 0, done.output
+        return json.loads(out.read_text(encoding="utf-8")), " ".join(done.output.split())
+
+    plain, _ = scan(code)
+    assert "agent_security" not in plain and "findings" not in plain
+    full, _ = scan(code, "--with-findings")
+    assert "s3:PutObject" in json.dumps(full["agent_security"])
+    assert str(tmp_path) not in json.dumps(full)
+    # Of one file alone the analysis would read its neighbours, too.
+    assert "agent_security" not in scan(code / "app" / "agent.py", "--with-findings")[0]
+    (code / "aibom-identity.yaml").write_text("agents: [\n", encoding="utf-8")
+    part, said = scan(code, "--with-findings")
+    assert "agent_security" not in part and "findings" in part
+    assert "no 'agent_security' in the output" in said

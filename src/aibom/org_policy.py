@@ -166,6 +166,8 @@ class Facts(BaseModel):
     inventory: Inventory
     destinations: DataFlowReport | str
     capabilities: CapabilityDriftReport | str
+    capability_gap: str | None = Field(
+        default=None, description="Why ``capabilities`` cannot show every new capability.")
 
 
 def parse_policy(table: object, where: str = "policy") -> Policy:
@@ -429,6 +431,8 @@ class _Check:
         if isinstance(report, str):
             self._skip("capabilities", rule, report)
             return
+        if self.facts.capability_gap:
+            self._skip("capabilities", rule, self.facts.capability_gap)
         denied = {effect.value for effect in rule.deny_added}
         for change in report.changes:
             subject = change.agent + (f": {change.tool}" if change.tool else "")

@@ -64,6 +64,9 @@ environment. `history` tells "0 findings" from "findings not recorded" (a result
 
 Exit codes: 0 done, 2 error (not found, no access, no database, not a result).
 
+`--with-findings` also stores what the agents may do, which a [policy](policy.md) on new
+capabilities needs. That includes the roles and resource names in `aibom-identity.yaml`.
+
 `--latest` takes the latest scan that analyzed every source file. A failed scan is never
 stored, and one that is incomplete does not take the place of a complete one here.
 
@@ -104,7 +107,8 @@ aibom store worker --org acme --timeout 600 --memory 2048
   ends, fails, is cancelled or runs out of time. If the worker itself is killed, the scan
   stops as well, and the next worker on that machine removes the folder.
 - A worker that was silent for 60 seconds loses the job and can no longer store it.
-- Scans are offline: no `--resolve`, no `--vulns`, and no agent identity analysis.
+- Scans are offline: no `--resolve` and no `--vulns`. An `aibom-identity.yaml` in the source
+  is used; if it cannot be read, the run is stored without what its agents may do.
 
 Workers need Linux.
 

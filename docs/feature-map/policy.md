@@ -48,7 +48,8 @@ pytest output, and the JSON result of the smoke check.
 
 ## Known gaps / what usually breaks
 
-Stored runs have no destinations of tools. A new kind of `CapabilityChange` needs a look at
+Stored runs have no destinations of tools, and without `--with-findings` no privileges: a check
+must then say *not evaluated*, never *met*. A new kind of `CapabilityChange` needs a look at
 `effects_gained`.
 
 ```json verify

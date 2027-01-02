@@ -257,7 +257,9 @@ aibom scan ./app --with-findings -o result.json
 aibom store push result.json --org acme --project shop
 ```
 
-`--with-findings` adds the list `findings` to the JSON; without it the file is as before.
+`--with-findings` adds the list `findings` to the JSON, and `agent_security`: what the agents
+may do, with the permissions of `aibom-identity.yaml` if there is one. Without it the file is
+as before.
 `stats.settings` names what the scan left out: ignored rules, disabled detectors, the
 confidence limit, and lockfiles.
 

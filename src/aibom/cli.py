@@ -247,7 +247,8 @@ def scan(
         bool,
         typer.Option(
             "--with-findings",
-            help="Adds 'findings' to --output, for example for `aibom store push`.",
+            help="Adds 'findings' and 'agent_security' (what agents may do) to --output, "
+            "for `aibom store push`.",
         ),
     ] = False,
     fail_on: Annotated[
@@ -404,6 +405,20 @@ def scan(
 
     cache = _open_cache(cache_dir, [] if is_url else [local_path])
 
+    def _privileges(path: Path, scan: ScanResult) -> AgentSecurityReport | None:
+        """For --with-findings; a named manifest that cannot be read is an error instead."""
+        if not with_findings or output is None or identity_manifest or agent_registry:
+            return None
+        if not path.is_dir():  # the analysis would read the files next to it, too
+            return None
+        try:
+            return analyze_agents(path, scan.inventory, display_target=target)
+        except InputError as exc:
+            Console(stderr=True).print(
+                f"[yellow]warning:[/yellow] no 'agent_security' in the output: "
+                f"{escape(str(exc))}", soft_wrap=True)
+            return None
+
     def _scan(path: Path, display: str | None = None) -> ScanResult:
         return run_scan(
             path,
@@ -427,11 +442,13 @@ def scan(
                 clone_repo(target) as cloned,
             ):
                 result = _scan(cloned, display=target)
+                stored_agents = _privileges(cloned, result)
         except CloneError as exc:
             console.print(f"[red]error:[/red] {exc}")
             raise typer.Exit(code=2) from None
     else:
         result = _scan(local_path)
+        stored_agents = _privileges(local_path, result)
     _close_cache(cache)
     inventory, findings, score = result.inventory, result.findings, result.score
     agent_report = None
@@ -509,8 +526,8 @@ def scan(
         if agent_report is not None or with_findings:
             # Additive namespace: every existing inventory key stays as before.
             merged = json.loads(payload)
-            if agent_report is not None:
-                merged["agent_security"] = agent_report.model_dump(mode="json")
+            if (privileges := agent_report or stored_agents) is not None:
+                merged["agent_security"] = privileges.model_dump(mode="json")
             if with_findings:
                 merged["findings"] = [finding.model_dump(mode="json") for finding in findings]
             payload = json.dumps(merged, indent=2, ensure_ascii=False)

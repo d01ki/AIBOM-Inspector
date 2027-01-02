@@ -99,6 +99,27 @@ def test_a_job_becomes_a_run(site: Site, root: Path) -> None:
     assert _left(root) == []
 
 
+@pytest.mark.parametrize("manifest", [None, "agents: [\n"])
+def test_a_job_keeps_what_agents_may_do(
+    site: Site, root: Path, manifest: str | None
+) -> None:
+    source = Path("examples/capability-drift/candidate/app/agent.py")
+    (root / "good" / "agent.py").write_text(source.read_text("utf-8"), encoding="utf-8")
+    if manifest:
+        (root / "good" / "aibom-identity.yaml").write_text(manifest, encoding="utf-8")
+    with _open(site) as queue:
+        job = queue.submit("shop", "dir:good", create=True)
+        _worker(queue, root).run(once=True)
+        done = queue.get(job.job_id)
+        assert done.state == "succeeded"
+        document = queue._store.restore("shop", str(done.run_id))
+        assert str(root) not in json.dumps(document)
+        if manifest:  # the scan is kept, and a policy check says what is missing
+            assert "agent_security" not in document
+        else:
+            assert "s3:PutObject" in json.dumps(document["agent_security"])
+
+
 def test_failure_and_part_do_not_take_the_place_of_a_good_result(
     site: Site, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

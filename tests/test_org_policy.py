@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -303,11 +304,104 @@ def test_a_policy_in_the_store(site: Site, code: Path) -> None:
 def test_capabilities_of_stored_runs(site: Site) -> None:
     with connect(site.address("alice")) as db:
         store = OrgStore(db, "acme")
-        first = _push(store, "shop", EXAMPLES / "trust-boundary-drift" / "baseline", 1)
-        _push(store, "shop", EXAMPLES / "trust-boundary-drift" / "baseline", 2)
+        first = _saved(store, EXAMPLES / "trust-boundary-drift" / "baseline", 1, "--with-findings")
+        _saved(store, EXAMPLES / "trust-boundary-drift" / "baseline", 2, "--with-findings")
         (item,) = PolicyBook(store).trial(STRICT)
         assert item.baseline_run == first
         assert not [s for s in item.result.not_evaluated if s.rule == "capabilities"]
+
+
+WRITES = Policy.model_validate({"version": "1", "capabilities": {"deny_added": ["WRITE"]}})
+
+
+def _saved(store: OrgStore, folder: Path, day: int, *options: str) -> str:
+    """Scanned by the command of the documentation, and sent."""
+    with tempfile.TemporaryDirectory() as place:
+        out = Path(place) / "result.json"
+        done = CliRunner().invoke(app, ["scan", str(folder), "-q", "-o", str(out), *options])
+        assert done.exit_code == 0, done.output
+        document = json.loads(out.read_text(encoding="utf-8"))
+    document["metadata"]["created_at"] = f"2026-01-{day:02}T00:00:00+00:00"
+    return store.push("shop", json.dumps(document), create=True).run_id
+
+
+def test_a_saved_scan_shows_a_new_write_operation(site: Site) -> None:
+    with connect(site.address("alice")) as db:
+        store = OrgStore(db, "acme")
+        _saved(store, DRIFT / "baseline", 1, "--with-findings")
+        _saved(store, DRIFT / "candidate", 2, "--with-findings")
+        result = PolicyBook(store).trial(WRITES)[0].result
+        assert result.status == "trial_violations" and result.not_evaluated == []
+        directly = evaluate(policy_facts(DRIFT / "candidate", DRIFT / "baseline"), WRITES,
+                            trial=True)
+        assert [i.fingerprint for i in result.items] == [i.fingerprint for i in directly.items]
+
+
+@pytest.mark.parametrize("without", ["latest", "earlier", "both"])
+def test_a_run_without_privileges_is_not_met(site: Site, without: str) -> None:
+    with connect(site.address("alice")) as db:
+        store = OrgStore(db, "acme")
+        for day, (name, folder) in enumerate(
+            (("earlier", "baseline"), ("latest", "candidate")), start=1
+        ):
+            _saved(store, DRIFT / folder, day,
+                   *([] if without in (name, "both") else ["--with-findings"]))
+        result = PolicyBook(store).trial(WRITES)[0].result
+        (gap,) = result.not_evaluated
+        assert result.status == "not_decided" and gap.rule == "capabilities"
+        assert ("the latest run" if without != "earlier" else "every earlier") in gap.reason
+
+
+def test_runs_with_privileges_do_not_hide_what_was_new_before(
+    site: Site, tmp_path: Path
+) -> None:
+    for name, body in (("old", "x"), ("new", "subprocess.run(x, shell=True).stdout")):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "m.py").write_text(
+            "import subprocess\nfrom agents import Agent, function_tool\n"
+            f"@function_tool\ndef go(x: str) -> str:\n    return {body}\n"
+            "agent = Agent(name='ops', instructions='x', model='gpt-4o', tools=[go])\n",
+            encoding="utf-8")
+    strict = Policy.model_validate(
+        {"version": "1", "capabilities": {"deny_added": ["EXECUTE"]}})
+    with connect(site.address("alice")) as db, connect(site.address("owner")) as owner:
+        store = OrgStore(db, "acme")
+        book = PolicyBook(store)
+        set_policy(owner, "acme", strict)
+        _saved(store, tmp_path / "old", 1)
+        _saved(store, tmp_path / "new", 3)
+        old = [i.fingerprint for i in book.check()[0].result.items]
+        assert old
+        for day in (4, 5, 6):  # the first has nothing to compare its privileges with
+            _saved(store, tmp_path / "new", day, "--with-findings")
+            result = book.check()[0].result
+            assert [i.fingerprint for i in result.items] == old and result.blocked
+            assert len(result.not_evaluated) == (1 if day == 4 else 0)
+        # Seen in both comparisons, and reported once.
+        _saved(store, tmp_path / "old", 2, "--with-findings")
+        (item,) = book.check()[0].result.items
+        assert (item.subject, item.blocks) == ("agent (m.py): go", True)
+
+
+def test_privileges_become_known_later(site: Site) -> None:
+    with connect(site.address("alice")) as db, connect(site.address("owner")) as owner:
+        store = OrgStore(db, "acme")
+        book = PolicyBook(store)
+        set_policy(owner, "acme", WRITES)
+        _saved(store, DRIFT / "baseline", 1)
+        _saved(store, DRIFT / "baseline", 2, "--with-findings")
+        assert book.check()[0].result.status == "not_decided"
+        accepted = _saved(store, DRIFT / "baseline", 3, "--with-findings")
+        assert book.check()[0].result.status == "met"
+        _saved(store, DRIFT / "candidate", 4, "--with-findings")
+        (run,) = book.check()
+        assert run.result.blocked and run.baseline_run == accepted
+        # Leaving it out does not help.
+        _saved(store, DRIFT / "candidate", 5)
+        assert book.check()[0].result.status == "not_decided"
+        _saved(store, DRIFT / "candidate", 6, "--with-findings")
+        (run,) = book.check()
+        assert run.result.blocked and run.baseline_run == accepted
 
 
 def test_settings_of_a_stored_scan_do_not_hide_a_violation(site: Site, code: Path) -> None:

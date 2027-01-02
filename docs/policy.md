@@ -55,7 +55,10 @@ version stays, and each result is kept with the version that it was made with.
 
 New capabilities are found by comparison with the last complete run that a check found
 without any, or else with the oldest one. So a capability does not pass because it is in two
-runs in a row. Stored results name
+runs in a row. Runs that were stored without `--with-findings` do not say which operations and
+permissions agents have. What they do show is checked, and `capabilities` is *not evaluated*
+as well; that ends with the second run that has them. An approval from before may have to be
+asked for again, as agents get their names only then. Stored results name
 model providers but not the hosts that tools send to, so `egress` is *not evaluated* for
 those; use `aibom policy-check` on the code. If a scan left detectors out, the component
 rules are *not evaluated* as well.

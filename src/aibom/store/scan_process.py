@@ -12,6 +12,7 @@ import signal
 import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 #: Exit codes, and the reason that is kept with the job.
@@ -48,12 +49,18 @@ def _end_with(parent: int) -> None:
 
 def scan(source: str, ref: str | None, root: str, output: Path) -> str | None:
     """Write the result; returns the reason if there is none."""
+    from aibom.agent_security.analyzer import analyze
+    from aibom.agent_security.safeio import InputError
     from aibom.server.clone import CloneError, clone_repo, normalize_repo_url
     from aibom.service import ScanResult, run_scan
 
-    def write(result: ScanResult) -> None:
+    def write(folder: Path, result: ScanResult, name: str) -> None:
         document = json.loads(result.inventory.model_dump_json())
         document["findings"] = [item.model_dump(mode="json") for item in result.findings]
+        # Without it (an identity manifest that cannot be read) a policy check says so.
+        with suppress(InputError):
+            agents = analyze(folder, result.inventory, display_target=name)
+            document["agent_security"] = agents.model_dump(mode="json")
         output.write_text(json.dumps(document), encoding="utf-8")
 
     if source.startswith("dir:"):
@@ -63,7 +70,7 @@ def scan(source: str, ref: str | None, root: str, output: Path) -> str | None:
             return "source_invalid"
         if not folder.is_dir():
             return "source_invalid"
-        write(run_scan(folder))
+        write(folder, run_scan(folder), folder.name)
         return None
     try:
         url = normalize_repo_url(source)
@@ -71,7 +78,7 @@ def scan(source: str, ref: str | None, root: str, output: Path) -> str | None:
         return "source_invalid"
     try:
         with clone_repo(url, ref=ref) as checkout:
-            write(run_scan(checkout, display_target=url, ref=ref))
+            write(checkout, run_scan(checkout, display_target=url, ref=ref), url)
     except CloneError as exc:
         return "size_limit" if "too large" in str(exc) else "source_unavailable"
     return None

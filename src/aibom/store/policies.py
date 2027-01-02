@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -9,7 +10,7 @@ from uuid import UUID
 from pydantic import BaseModel
 
 from aibom.agent_security.models import AgentSecurityReport
-from aibom.capability_drift import CapabilityDriftReport, compare_capabilities
+from aibom.capability_drift import CapabilityChange, CapabilityDriftReport, compare_capabilities
 from aibom.inventory import Inventory
 from aibom.org_policy import Facts, Policy, PolicyItem, PolicyResult, evaluate
 from aibom.redaction import redact_secrets
@@ -23,6 +24,11 @@ if TYPE_CHECKING:
 _NO_HOSTS = (
     "a stored result does not name the hosts that tools send to; only model providers were "
     "checked. Use `aibom policy-check` on the code for the rest"
+)
+_NO_PRIVILEGES = (
+    "{} has no analysis of what its agents may do, so new operations and permissions can be "
+    "missed. Scan with `aibom scan --with-findings` of this version, or use "
+    "`aibom policy-check` on the code"
 )
 
 
@@ -93,6 +99,12 @@ def set_policy(connection: psycopg.Connection[Any], slug: str, policy: Policy) -
              Jsonb(policy.model_dump(mode="json"))),
         )
     return number
+
+
+def _what(change: CapabilityChange) -> tuple[object, ...]:
+    """Without the agent, which has a name only if its privileges were analyzed."""
+    places = tuple((e.file, e.line) for e in change.after_evidence or change.before_evidence)
+    return change.kind, change.tool, tuple(change.before), tuple(change.after), places
 
 
 class PolicyBook:
@@ -168,15 +180,31 @@ class PolicyBook:
             before = self._accepted(name, environment, latest.run_id)
             inventory, agents = self._load(name, latest.run_id)
             capabilities: CapabilityDriftReport | str
+            gap = None if agents else _NO_PRIVILEGES.format("the latest run")
             if before is None:
                 capabilities = "there is no earlier complete run to compare with"
             else:
                 old, old_agents = self._load(name, before)
+                both = agents is not None and old_agents is not None
                 capabilities = compare_capabilities(
                     old, inventory,
                     # One side alone would show what that analysis adds as new.
-                    *((old_agents, agents) if old_agents and agents else (None, None)),
+                    *((old_agents, agents) if both else (None, None)),
                 )
+                if agents is not None and not both:
+                    fuller = self._accepted(name, environment, latest.run_id, privileges=True)
+                    if fuller is None:
+                        gap = _NO_PRIVILEGES.format("every earlier complete run")
+                    else:
+                        # Both, or what was new since the first one would pass here.
+                        since = capabilities.changes
+                        before = fuller
+                        old, old_agents = self._load(name, before)
+                        capabilities = compare_capabilities(old, inventory, old_agents, agents)
+                        known = Counter(map(_what, capabilities.changes))
+                        earlier = Counter(map(_what, since))
+                        capabilities.changes += [
+                            c for c in since if earlier[_what(c)] > known[_what(c)]]
             results.append(RunResult(
                 project=name, environment=environment, run_id=latest.run_id,
                 baseline_run=before, complete=latest.complete,
@@ -184,7 +212,7 @@ class PolicyBook:
                 result=cover(
                     evaluate(
                         Facts(inventory=inventory, destinations=_NO_HOSTS,
-                              capabilities=capabilities),
+                              capabilities=capabilities, capability_gap=gap),
                         policy, trial=number is None,
                     ),
                     [a for a in approvals if (a.project, a.environment) == (name, environment)],
@@ -192,11 +220,14 @@ class PolicyBook:
             ))
         return results
 
-    def _accepted(self, project: str, environment: str, latest: str) -> str | None:
+    def _accepted(
+        self, project: str, environment: str, latest: str, *, privileges: bool = False
+    ) -> str | None:
         """The run to compare capabilities with.
 
         The last one that gained nothing by a check, so that a new capability does not pass
         because the next run has it, too.  Without such a check: the oldest one.
+        ``privileges``: only among runs that say what their agents may do.
         """
         with self._store.transaction() as db:
             place = self._store.place(project, environment)
@@ -214,12 +245,13 @@ class PolicyBook:
                 "    '$.not_evaluated[*] ? (@.rule == \"capabilities\")')) AS passed) c"
                 " WHERE r.org_id = %(org)s AND r.project_id = %(project)s"
                 "  AND r.environment_id = %(environment)s AND r.complete"
+                "  AND (r.agent_security IS NOT NULL OR NOT %(privileges)s)"
                 "  AND (r.scanned_at, r.received_at, r.run_id)"
                 "   < (l.scanned_at, l.received_at, l.run_id)"
                 " ORDER BY c.passed DESC,"
                 "  CASE WHEN c.passed THEN r.scanned_at END DESC, r.scanned_at, r.run_id LIMIT 1",
                 {"org": self._org, "project": place[0], "environment": place[1],
-                 "latest": latest},
+                 "latest": latest, "privileges": privileges},
             ).fetchone()
         return None if row is None else str(row[0])
 
