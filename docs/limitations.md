@@ -372,6 +372,13 @@ what the inventory is about: files, models, agents, tools, packages, and hosts.
 A prompt is identified by an unsalted SHA-256, so somebody who already has a
 text can confirm that it is the one in use. Read a report before publishing it.
 
+## Organization policy
+
+- It sees what the scan sees: a model or a host that is not detected breaks no rule.
+- A destination is compared by its name. Who runs the host behind it is not checked.
+- Stored runs do not name the hosts that tools send to; `egress` covers their model providers.
+- Whether the check runs at all is decided by the pipeline, not by this tool.
+
 ## Result store
 
 - It knows database logins, not people. Who has the password of a login is that login.

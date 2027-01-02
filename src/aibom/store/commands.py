@@ -17,6 +17,7 @@ from rich.markup import escape
 
 from aibom.inventory import Inventory
 from aibom.models.analysis import AnalysisStatus
+from aibom.org_policy import Policy, PolicyError, load_policy, render_policy
 from aibom.policy import analysis_quality
 from aibom.store.database import (
     StoreError,
@@ -29,6 +30,7 @@ from aibom.store.database import (
 )
 from aibom.store.jobs import JobQueue
 from aibom.store.overview import MAX_ASSETS, Overview
+from aibom.store.policies import PolicyBook, set_policy
 from aibom.store.results import MAX_HISTORY, MAX_RESULT_BYTES, OrgStore
 from aibom.store.worker import Limits, Worker
 
@@ -298,6 +300,82 @@ def dashboard(
         console.print(f"open [bold]http://{HOST}:{port}[/bold] in your browser (Ctrl-C to stop)")
         uvicorn.run(create_dashboard(open_store, org, port), host=HOST, port=port,
                     log_level="warning")
+
+
+@store_app.command("policy-set")
+def policy_set(
+    organization: Annotated[str, typer.Argument()],
+    policy: Annotated[Path, typer.Argument(help="Policy (TOML).")],
+) -> None:
+    """Put a policy in force for an organization (owner only). Earlier ones are kept."""
+    with _errors():
+        rules = _policy(policy)
+        with connect() as database:
+            number = set_policy(database, organization, rules)
+    console.print(f"policy {number}: {escape(rules.version)}")
+
+
+@store_app.command("policy-check")
+def policy_check(
+    org: Organization,
+    project: Annotated[str | None, typer.Option("--project")] = None,
+    trial: Annotated[
+        Path | None,
+        typer.Option("--trial", help="Try this policy (TOML) instead; nothing is kept."),
+    ] = None,
+    output: Output = None,
+) -> None:
+    """Check the latest run of every environment. Exits 1 if the policy blocks one."""
+    with _errors():
+        with connect() as database:
+            book = PolicyBook(OrgStore(database, org))
+            results = book.check(project) if trial is None else book.trial(_policy(trial), project)
+        if output is not None:
+            rows = [item.model_dump(mode="json") for item in results]
+            output.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    for item in results:
+        console.print(f"[bold]{escape(item.project)} / {escape(item.environment)}[/bold]")
+        render_policy(console, item.result, rows=10)
+    hit = sum(any(i.state == "violation" for i in item.result.items) for item in results)
+    console.print(f"{hit} of {len(results)} scanned environment(s) "
+                  + ("would be affected" if trial else "have violations"))
+    if any(item.result.blocked for item in results):
+        raise typer.Exit(code=1)
+
+
+@store_app.command("policy-log")
+def policy_log(
+    org: Organization,
+    project: Annotated[
+        str | None, typer.Option("--project", help="Show the checks of this project.")
+    ] = None,
+) -> None:
+    """List the policies of an organization, or what came of the checks of a project."""
+    with _errors(), connect() as database:
+        book = PolicyBook(OrgStore(database, org))
+        if project is None:
+            for item in book.versions():
+                console.print(
+                    f"{item.number}  {escape(item.policy.version)}  {item.policy.digest()[:19]}  "
+                    f"{item.created_at.isoformat(timespec='seconds')}  {escape(item.created_by)}",
+                    soft_wrap=True, highlight=False,
+                )
+            return
+        for at, result in book.results(project):
+            console.print(
+                f"{at.isoformat(timespec='seconds')}  {escape(result.environment)}  "
+                f"{escape(result.run_id)}  policy {result.policy_number} "
+                f"({escape(result.result.policies[0].version)})  {result.result.status}"
+                + ("  blocked" if result.result.blocked else ""),
+                soft_wrap=True, highlight=False,
+            )
+
+
+def _policy(path: Path) -> Policy:
+    try:
+        return load_policy(path, [])
+    except PolicyError as exc:
+        raise StoreError(str(exc)) from None
 
 
 @store_app.command("push")

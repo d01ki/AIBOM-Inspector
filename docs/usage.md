@@ -615,6 +615,9 @@ Suppressed rules are excluded from the findings, the security score, and the
 `--fail-on` gate. The web API never applies a scanned repository's own config —
 a third-party repo can't silence its own findings.
 
+Rules that a repository must not be able to relax belong into a
+[policy of the organization](policy.md) (`aibom policy-check`).
+
 ### GitHub Code Scanning
 
 ```yaml

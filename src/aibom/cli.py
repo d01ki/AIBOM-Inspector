@@ -94,6 +94,14 @@ from aibom.models.analysis import (
 )
 from aibom.models.entities import EntityType
 from aibom.models.findings import Finding, SecurityScore, Severity
+from aibom.org_policy import (
+    PolicyError,
+    evaluate,
+    load_policy,
+    parse_policy,
+    policy_facts,
+    render_policy,
+)
 from aibom.policy import analysis_quality, production_view
 from aibom.pr_summary import DEFAULT_ROWS, MAX_ROWS, render_markdown, summarize
 from aibom.redaction import redact_secrets
@@ -1210,6 +1218,49 @@ def pr_summary(
     for report in (capabilities, mcp):
         changes += [] if report is None or isinstance(report, str) else report.changes
     if failing or _gates(changes, threshold):
+        raise typer.Exit(code=1)
+
+
+@app.command("policy-check")
+def policy_check(
+    target: Annotated[Path, typer.Argument(help="Repository or source directory.")],
+    policy: Annotated[
+        Path,
+        typer.Option("--policy", help="Policy of the organization (TOML), from outside of TARGET."),
+    ],
+    baseline: Annotated[
+        Path | None,
+        typer.Option("--baseline", help="Earlier revision; needed for new capabilities."),
+    ] = None,
+    trial: Annotated[
+        bool, typer.Option("--trial", help="Report what the policy would block, and exit 0.")
+    ] = False,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write the result as JSON.")
+    ] = None,
+) -> None:
+    """Check models, destinations, new capabilities and coverage against a policy.
+
+    Exits 1 for a violation of an enforced rule. Rules in the target's own aibom.toml
+    ([policy]) are checked as well; nothing in the target can relax the policy.
+    """
+    roots = [path for path in (target, baseline) if path is not None]
+    for path in roots:
+        if not path.is_dir():
+            console.print(f"[red]error:[/red] no such directory: {escape(str(path))}")
+            raise typer.Exit(code=2)
+    try:
+        organization = load_policy(policy, roots)
+        own = load_config(target).policy
+        repository = None if own is None else parse_policy(own)
+    except (PolicyError, ConfigError) as exc:
+        console.print(f"[red]error:[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=2) from None
+    result = evaluate(policy_facts(target, baseline), organization, repository, trial=trial)
+    if output is not None:
+        _write_or_exit(output, result.model_dump_json(indent=2), "policy result")
+    render_policy(console, result)
+    if result.blocked:
         raise typer.Exit(code=1)
 
 

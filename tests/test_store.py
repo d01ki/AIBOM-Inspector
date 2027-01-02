@@ -278,7 +278,7 @@ def test_every_table_is_covered_by_the_policy(site: Site) -> None:
             " WHERE relnamespace = 'aibom'::regnamespace AND relkind = 'r'"
         ).fetchall()
     bare = {name for name, enabled, forced in rows if not (enabled and forced)}
-    assert bare == {"schema_migrations", "organizations", "memberships"}
+    assert bare == {"schema_migrations", "organizations", "memberships", "policies"}
     assert {name for name, *_ in rows} - bare == set(TABLES)
 
 

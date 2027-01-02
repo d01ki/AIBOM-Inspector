@@ -10,6 +10,7 @@ checks for every feature it touches have run and left evidence.
 | Scan pipeline | [scan-pipeline.md](feature-map/scan-pipeline.md) | detectors, collectors, inventory, risk rules, CLI `scan` |
 | Dependency map | [dependency-map.md](feature-map/dependency-map.md) | manifests, lockfile edges, component linker, graph, Dependencies tab |
 | Exports & conformance | [exports.md](feature-map/exports.md) | CycloneDX, SARIF, HTML report, `aibom conformance` |
+| Organization policy | [policy.md](feature-map/policy.md) | rules from outside of the scanned code, `aibom policy-check` |
 | Result store | [store.md](feature-map/store.md) | optional PostgreSQL store, `aibom store` |
 | Behavioral drift | [drift.md](feature-map/drift.md) | `aibom diff`, `/api/diff*`, compare view, `aibom demo` |
 | Agent security | [agent-security.md](feature-map/agent-security.md) | identity / IAM / MCP privilege drift, scenarios |

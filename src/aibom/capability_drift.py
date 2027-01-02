@@ -669,6 +669,28 @@ def _without_server_copies(
     ]
 
 
+def effects_gained(change: CapabilityChange, candidate: list[AgentProfile]) -> set[str]:
+    """The effects that an agent has more of after a change, by the lines it shows.
+
+    For a change that is not about an operation, such as an approval that is no longer
+    asked for, it is what the tool can do.
+    """
+    before, after = (
+        {line.partition(" ")[0] for line in lines} & {effect.value for effect in Effect}
+        for lines in (change.before, change.after)
+    )
+    if change.kind == "access_changed":
+        return after - before
+    if change.direction != EXPANDED:
+        return set()
+    return after or {
+        effect.value
+        for profile in candidate if profile.label == change.agent
+        for tool in profile.tools if tool.name == change.tool
+        for effect in tool.effects()
+    }
+
+
 def _by_operation(tool: ToolProfile) -> dict[tuple[Effect, str], list[Capability]]:
     groups: dict[tuple[Effect, str], list[Capability]] = defaultdict(list)
     for item in tool.capabilities:

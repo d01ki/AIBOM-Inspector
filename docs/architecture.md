@@ -94,6 +94,12 @@ published references keep their value. Drift matches prompts by the same order
 keeps two providers' components of one name apart; a provider that the pattern
 layer only inferred from the name never causes a split.
 
+## Organization policy
+
+`org_policy.evaluate` applies the rules of an organization to the results above and detects
+nothing itself. It takes the policy of the organization and the `[policy]` of the repository
+as two separate inputs, so that the second can only add. See [policy.md](policy.md).
+
 ## Result store
 
 `aibom.store` keeps results in PostgreSQL. It is optional: only `aibom store` uses it, and

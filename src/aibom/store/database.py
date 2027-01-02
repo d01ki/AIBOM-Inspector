@@ -24,11 +24,11 @@ SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 _LOCK = 4_120_260_101  # any constant; keeps two migrations from running at once
 #: What a login may do.  There is no DELETE, and UPDATE only for the progress
 #: of a job and for what people say about an asset.
-_READ = ("organizations", "schema_migrations")
+_READ = ("organizations", "schema_migrations", "policies")
 _APPEND = (
     "projects", "environments", "assets", "asset_versions", "snapshots", "snapshot_components",
     "snapshot_relationships", "snapshot_signals", "evidence", "runs", "jobs",
-    "asset_details",
+    "asset_details", "policy_results",
 )
 _CHANGE = {
     "jobs": (
