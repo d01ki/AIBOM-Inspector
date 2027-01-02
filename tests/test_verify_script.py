@@ -12,6 +12,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.test_feature_map import FEATURES, verify
 
 Check = verify.Check
@@ -212,3 +214,29 @@ def test_report_markdown_lists_every_check() -> None:
     }
     md = verify.render_markdown(report)
     assert "| smoke-01 | FAIL |" in md and "3 (want 0)" in md and "`notes.txt`" in md
+
+
+def test_there_are_four_statuses() -> None:
+    assert verify.STATUSES == ("PASS", "FAIL", "BLOCKED", "NOT RUN")
+
+
+@pytest.mark.parametrize(
+    ("changed", "features", "unmapped"),
+    [
+        ("src/aibom/graph.py", ["dependency-map"], []),
+        ("src/aibom/collectors/lockfiles.py", ["dependency-map"], []),
+        ("src/aibom/server/app.py", ["server-api"], []),
+        ("web/index.html", ["dependency-map", "web-ui"], []),
+        ("src/aibom/vuln/osv.py", ["enrichment"], []),
+        (".github/workflows/release.yml", ["distribution"], []),
+        ("README.md", [], None),
+        ("src/aibom/newthing.py", [], ["src/aibom/newthing.py"]),
+        ("src/aibom/export/cyclonedx.py", ["dependency-map", "exports"], []),
+    ],
+)
+def test_a_changed_file_maps_to_its_features(
+    changed: str, features: list[str], unmapped: list[str] | None
+) -> None:
+    hit, rest = verify.map_files([changed], FEATURES)
+    assert sorted(f.id for f in hit) == features
+    assert unmapped is None or rest == unmapped
