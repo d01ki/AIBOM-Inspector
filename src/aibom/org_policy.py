@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Literal
@@ -109,6 +110,15 @@ class AppliedPolicy(BaseModel):
     digest: str
 
 
+class ItemApproval(BaseModel):
+    """An approval of this item, or why an earlier one does not count any more."""
+
+    request_id: str
+    state: str = Field(description="approved | expired | revoked | changed (the item did)")
+    approved_by: str
+    expires_at: datetime
+
+
 class PolicyItem(BaseModel):
     """One thing that breaks a rule, or that a rule could not decide."""
 
@@ -120,6 +130,15 @@ class PolicyItem(BaseModel):
     subject: str
     reason: str
     evidence: list[SecEvidence] = Field(default_factory=list)
+    fingerprint: str = Field(
+        default="", description="Of the exact thing: another version, other capabilities or "
+        "another sending agent give another one. Lines are not part of it."
+    )
+    approval: ItemApproval | None = None
+
+    @property
+    def approved(self) -> bool:
+        return self.approval is not None and self.approval.state == "approved"
 
 
 class NotEvaluated(BaseModel):
@@ -132,10 +151,10 @@ class NotEvaluated(BaseModel):
 class PolicyResult(BaseModel):
     schema_version: int = SCHEMA_VERSION
     policies: list[AppliedPolicy]
-    status: Literal["violated", "trial_violations", "not_decided", "met"]
+    status: Literal["violated", "trial_violations", "not_decided", "met_with_approvals", "met"]
     blocked: bool
     counts: dict[str, dict[str, int]] = Field(
-        description="By rule: violation (enforced), trial, not_known."
+        description="By rule: violation (enforced), trial, not_known, approved."
     )
     items: list[PolicyItem]
     not_evaluated: list[NotEvaluated]
@@ -202,20 +221,29 @@ def evaluate(
         check.run()
         items += check.items
         skipped += check.skipped
+    return summarized(applied, items, skipped)
+
+
+def summarized(
+    applied: list[AppliedPolicy], items: list[PolicyItem], skipped: list[NotEvaluated]
+) -> PolicyResult:
+    """The answer for these items; an approved one counts on its own."""
     items.sort(key=lambda i: (not i.blocks, i.state, i.source, i.rule, i.subject, i.reason))
     counts: dict[str, dict[str, int]] = {}
     for item in items:
-        name = "not_known" if item.state == "not_known" else (
+        row = counts.setdefault(
+            item.rule, {"violation": 0, "trial": 0, "not_known": 0, "approved": 0})
+        name = "approved" if item.approved else "not_known" if item.state == "not_known" else (
             "trial" if item.mode is Mode.TRIAL else "violation")
-        row = counts.setdefault(item.rule, {"violation": 0, "trial": 0, "not_known": 0})
         row[name] += 1
     blocked = any(i.blocks for i in items) or any(s.blocks for s in skipped)
-    violations = [item for item in items if item.state == "violation"]
+    violations = [i for i in items if i.state == "violation" and not i.approved]
     return PolicyResult(
         policies=applied,
         status="violated" if any(i.mode is Mode.ENFORCE for i in violations)
         else "trial_violations" if violations
-        else "not_decided" if items or skipped else "met",
+        else "not_decided" if skipped or any(not i.approved for i in items)
+        else "met_with_approvals" if items else "met",
         blocked=blocked, counts=counts, items=items, not_evaluated=skipped,
     )
 
@@ -253,7 +281,9 @@ def policy_facts(target: Path, baseline: Path | None) -> Facts:
     )
 
 
-def render_policy(console: Console, result: PolicyResult, rows: int = 50) -> None:
+def render_policy(
+    console: Console, result: PolicyResult, rows: int = 50, *, ids: bool = False
+) -> None:
     for applied in result.policies:
         console.print(
             f"{applied.source} policy {escape(applied.version)} ({applied.digest[:19]})",
@@ -262,15 +292,20 @@ def render_policy(console: Console, result: PolicyResult, rows: int = 50) -> Non
     for rule, counts in result.counts.items():
         console.print(
             f"  {rule}: {counts['violation']} violation(s), {counts['trial']} in trial, "
-            f"{counts['not_known']} not known", highlight=False,
+            f"{counts['not_known']} not known"
+            + (f", {counts['approved']} approved" if counts["approved"] else ""),
+            highlight=False,
         )
     for item in result.items[:rows]:
         kind = "not known" if item.state == "not_known" else (
             "trial" if item.mode is Mode.TRIAL else "violation")
+        if item.approval:
+            kind += f" ({_approval_text(item.approval)})"
         where = f" [{item.evidence[0].ref()}]" if item.evidence else ""
         console.print(
             f"{'BLOCKS' if item.blocks else 'note  '} {kind}  {item.rule}  "
-            + escape(f"{item.subject}: {item.reason}{where}"),
+            + escape(f"{item.subject}: {item.reason}{where}"
+                     + (f"  item {item.fingerprint}" if ids else "")),
             soft_wrap=True, highlight=False,
         )
     if len(result.items) > rows:
@@ -281,6 +316,15 @@ def render_policy(console: Console, result: PolicyResult, rows: int = 50) -> Non
             + escape(skipped.reason), soft_wrap=True, highlight=False,
         )
     console.print(f"result: {result.status.replace('_', ' ')}")
+
+
+def _approval_text(approval: ItemApproval) -> str:
+    until = approval.expires_at.date().isoformat()
+    return {
+        "approved": f"approved by {approval.approved_by} until {until}",
+        "expired": f"approval ended {until}",
+        "revoked": "approval revoked",
+    }.get(approval.state, "changed since it was approved")
 
 
 class _Check:
@@ -313,12 +357,15 @@ class _Check:
     def _add(
         self, rule: Literal["models", "egress", "capabilities", "analysis"], section: _Section,
         subject: str, reason: str, evidence: list[SecEvidence], *, known: bool = True,
+        exact: Iterable[str | None] = (),
     ) -> None:
         mode = self._mode(section)
+        raw = json.dumps([self.source, rule, known, subject, reason, *exact])
         self.items.append(PolicyItem(
             source=self.source, rule=rule, mode=mode, state="violation" if known else "not_known",
             blocks=mode is Mode.ENFORCE and (known or self.deny_unknown),
             subject=subject, reason=reason, evidence=evidence[:20],
+            fingerprint=hashlib.sha256(raw.encode()).hexdigest()[:16],
         ))
 
     def _skip(self, rule: str, section: _Section, reason: str) -> None:
@@ -334,16 +381,18 @@ class _Check:
             label = f"{provider or 'unknown'}/{model.name}"
             if model.value_resolution is ValueResolution.UNRESOLVED:
                 self._add("models", rule, label, "the code does not say which model this is",
-                          evidence, known=False)
+                          evidence, known=False, exact=[model.version_id])
             elif _allowed([label], rule.allow):
                 continue
             elif not provider and _allowed(
                 [model.name], [pattern.partition("/")[2] for pattern in rule.allow]
             ):
                 self._add("models", rule, label, "allowed at some provider, and the code does "
-                          "not say at which one it is used", evidence, known=False)
+                          "not say at which one it is used", evidence, known=False,
+                          exact=[model.version_id])
             else:
-                self._add("models", rule, label, "the model is not on the list", evidence)
+                self._add("models", rule, label, "the model is not on the list", evidence,
+                          exact=[model.version_id])
 
     def _egress(self, rule: EgressRule) -> None:
         report = self.facts.destinations
@@ -358,10 +407,10 @@ class _Check:
                     continue
                 if place.kind in _UNNAMED:
                     self._add("egress", rule, place.id, "the code does not say who receives it",
-                              place.evidence, known=False)
+                              place.evidence, known=False, exact=sorted(place.agents))
                 else:
                     self._add("egress", rule, place.id, "the destination is not on the list",
-                              place.evidence)
+                              place.evidence, exact=sorted(place.agents))
             for point in report.not_known:
                 self._add("egress", rule, point.subject, point.reason, point.evidence,
                           known=False)
@@ -384,12 +433,13 @@ class _Check:
         for change in report.changes:
             subject = change.agent + (f": {change.tool}" if change.tool else "")
             evidence = change.after_evidence or change.before_evidence
+            exact = [change.kind, *sorted(change.before), "->", *sorted(change.after)]
             if not change.confirmed or change.kind == "tool_added":  # unknown what it does
                 self._add("capabilities", rule, subject, f"{change.title}: {change.description}",
-                          evidence, known=False)
+                          evidence, known=False, exact=exact)
             elif gained := sorted(effects_gained(change, report.candidate) & denied):
                 self._add("capabilities", rule, subject,
-                          f"{change.title} ({', '.join(gained)})", evidence)
+                          f"{change.title} ({', '.join(gained)})", evidence, exact=exact)
 
     def _analysis(self, rule: AnalysisRule) -> None:
         quality = analysis_quality(self.facts.inventory)

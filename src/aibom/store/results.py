@@ -24,7 +24,15 @@ from aibom.models.evidence import Evidence
 from aibom.models.findings import Finding
 from aibom.policy import analysis_quality
 from aibom.redaction import target_label
-from aibom.store.database import Conflict, NotFound, StoreError, check_schema, check_slug, driver
+from aibom.store.database import (
+    ROLES,
+    Conflict,
+    NotFound,
+    StoreError,
+    check_schema,
+    check_slug,
+    driver,
+)
 
 if TYPE_CHECKING:
     import psycopg
@@ -69,6 +77,8 @@ class OrgStore:
             raise StoreError(
                 "this login is not bound by row-level security; use the login of a member"
             )
+        name = connection.execute("SELECT session_user::text").fetchone()
+        self.login = str(name[0]) if name else ""
         row = connection.execute(
             "SELECT org_id FROM aibom.organizations WHERE slug = %s AND aibom.is_member(org_id)",
             (organization,),
@@ -80,6 +90,20 @@ class OrgStore:
     @property
     def organization_id(self) -> Any:
         return self._org
+
+    def role(self) -> str:
+        """What this login may do here; see aibom.store.database.ROLES."""
+        with self.transaction() as db:
+            row = db.execute("SELECT aibom.current_role_name()").fetchone()
+        if row is None or row[0] is None:
+            raise NotFound("this login may not open the organization any more")
+        return str(row[0])
+
+    def need(self, role: str) -> None:
+        """A clear message; the database refuses it in any case."""
+        mine = self.role()
+        if ROLES.index(mine) < ROLES.index(role):
+            raise StoreError(f"this needs the role {role}, and '{self.login}' is {mine}")
 
     @contextmanager
     def transaction(self) -> Iterator[psycopg.Connection[Any]]:
@@ -97,6 +121,7 @@ class OrgStore:
         result = _parse(text)
         inventory = result.inventory
         meta = inventory.metadata
+        self.need("developer")
         with self.transaction() as db:
             # Shared among senders; keeps prune() from removing a composition in use.
             db.execute(

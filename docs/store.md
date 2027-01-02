@@ -154,8 +154,20 @@ stays, however old it is.
   this for every row (row-level security), so it holds for direct SQL as well.
 - An organization that does not exist and one that is not open to the login give the same
   error.
-- Logins can read and add. They cannot change results, and remove them only by `prune`, by
+- What a login may do depends on its role in the organization
+  (`aibom store grant acme alice --role viewer`). Each role may do what those above it may:
+
+  | Role | May |
+  |---|---|
+  | `viewer` | read |
+  | `developer` (default) | add results and jobs, describe assets, check the policy, ask for an [approval](policy.md#approvals), prune |
+  | `approver` | decide on requests of others, read the audit log |
+  | `admin` | nothing more yet |
+
+- Logins cannot change results, and remove them only by `prune`, by
   the period that the owner set. They can change the progress of jobs.
+- The name in an approval or in the audit log is the database login. Give each person one of
+  their own; who shares a login cannot be told apart.
 - A superuser or a login with `BYPASSRLS` is refused for `push`, `history` and `export`,
   because PostgreSQL would not check it.
 - Do not make ordinary logins members of the owner's role.

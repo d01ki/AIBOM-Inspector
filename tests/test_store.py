@@ -32,7 +32,7 @@ from tests.conftest import FIXTURE
 from tests.store_fixtures import STEPS, Site
 
 ROOT = Path(__file__).parents[1]
-TABLES = [*database._APPEND]
+TABLES = [*database._APPEND, *database._ADD]
 
 
 def _edit(text: str, **metadata: Any) -> str:
@@ -278,7 +278,8 @@ def test_every_table_is_covered_by_the_policy(site: Site) -> None:
             " WHERE relnamespace = 'aibom'::regnamespace AND relkind = 'r'"
         ).fetchall()
     bare = {name for name, enabled, forced in rows if not (enabled and forced)}
-    assert bare == {"schema_migrations", "organizations", "memberships", "policies"}
+    assert bare == {"schema_migrations", "organizations", "memberships", "policies",
+                    "audit_log"}
     assert {name for name, *_ in rows} - bare == set(TABLES)
 
 

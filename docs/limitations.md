@@ -378,6 +378,11 @@ text can confirm that it is the one in use. Read a report before publishing it.
 - A destination is compared by its name. Who runs the host behind it is not checked.
 - Stored runs do not name the hosts that tools send to; `egress` covers their model providers.
 - Whether the check runs at all is decided by the pipeline, not by this tool.
+- A policy result is computed by the client that stores it. A developer with direct access to
+  the database can add a wrong one, as they can add a wrong scan. Approvals are not affected.
+- An approval binds to what is declared. A model named with a branch (`main`) can change
+  without another declaration, and then the approval still counts.
+- The owner of the tables can change everything, the audit log included.
 
 ## Result store
 

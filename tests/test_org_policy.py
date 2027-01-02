@@ -157,8 +157,9 @@ def test_a_trial_says_what_would_happen(code: Path) -> None:
     assert trial.status == "trial_violations"
     assert [(i.subject, i.reason) for i in trial.items] == [
         (i.subject, i.reason) for i in enforced.items]
-    assert trial.counts == {"models": {"violation": 0, "trial": 2, "not_known": 0},
-                            "analysis": {"violation": 0, "trial": 1, "not_known": 0}}
+    assert trial.counts == {"models": {"violation": 0, "trial": 2, "not_known": 0, "approved": 0},
+                            "analysis": {"violation": 0, "trial": 1, "not_known": 0,
+                                         "approved": 0}}
     # One section on trial, the other one in force.
     table["models"]["mode"] = "trial"
     mixed = _check(code, **table)

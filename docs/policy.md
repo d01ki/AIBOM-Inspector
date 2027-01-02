@@ -53,7 +53,37 @@ The first line shows how many scanned environments a policy would affect before 
 force, and stores nothing. Only the owner of the tables can put a policy in force. Each
 version stays, and each result is kept with the version that it was made with.
 
-Stored results are compared with the last complete run of the same environment. They name
+New capabilities are found by comparison with the last complete run that a check found
+without any, or else with the oldest one. So a capability does not pass because it is in two
+runs in a row. Stored results name
 model providers but not the hosts that tools send to, so `egress` is *not evaluated* for
 those; use `aibom policy-check` on the code. If a scan left detectors out, the component
 rules are *not evaluated* as well.
+
+## Approvals
+
+Something that breaks the policy can be accepted for a time. `policy-check` shows an id for
+each item:
+
+```bash
+aibom store approval-request 3f2a9c01d4e5b677 --org acme --project shop \
+  --reason "Needed until the move to the new model" --until 2027-03-01
+aibom store approvals --org acme --state pending
+aibom store approve 0d9f... --org acme --note "agreed with the security team"
+aibom store policy-check --org acme
+```
+
+- The item, a reason and a last day (at most 366 days ahead) are required. The database
+  fills in who asked, who decided and when; the client cannot.
+- Approving needs the role `approver`, and nobody can approve their own request. The
+  database checks both, so this holds for direct SQL as well.
+- An approval counts for one project and environment, and for exactly that item. Another
+  declared version of a model, other operations or targets of a tool, or another agent that
+  sends data need a new one: the check blocks again and says *changed since it was approved*.
+- After its last day the next check blocks again. Nothing runs by itself: call
+  `aibom store policy-check` on a schedule, and after each scan.
+- `reject`, `withdraw` (one's own) and `revoke-approval` end a request or an approval.
+- `aibom policy-check` on a directory does not know approvals, as it reads no database.
+
+`aibom store audit` lists who added runs, policies, requests and decisions, and who changed
+members, owners of assets and the retention period. Triggers write it, and no login can change it.

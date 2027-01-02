@@ -24,12 +24,25 @@ SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 _LOCK = 4_120_260_101  # any constant; keeps two migrations from running at once
 #: What a login may do.  There is no DELETE, and UPDATE only for the progress
 #: of a job and for what people say about an asset.
-_READ = ("organizations", "schema_migrations", "policies")
+_READ = ("organizations", "schema_migrations", "policies", "audit_log")
 _APPEND = (
     "projects", "environments", "assets", "asset_versions", "snapshots", "snapshot_components",
     "snapshot_relationships", "snapshot_signals", "evidence", "runs", "jobs",
-    "asset_details", "policy_results",
+    "asset_details",
 )
+#: Columns that a login gives; the database fills in who and when.
+_ADD = {
+    "policy_results": (
+        "org_id", "project_id", "run_id", "policy_number", "baseline_run", "blocked", "result",
+    ),
+    "approval_requests": (
+        "org_id", "project_id", "environment_id", "rule", "subject", "item", "finding",
+        "policy_number", "run_id", "reason", "expires_at",
+    ),
+    "approval_decisions": ("org_id", "request_id", "decision", "note"),
+}
+#: Each one may do what the ones before it may.
+ROLES = ("viewer", "developer", "approver", "admin")
 _CHANGE = {
     "jobs": (
         "state", "attempts", "not_before", "cancel_requested", "lease", "lease_until", "reason",
@@ -110,10 +123,18 @@ def migrations() -> list[Migration]:
 
 def migrate(connection: psycopg.Connection[Any]) -> list[str]:
     """Apply what is missing, each step in its own transaction; returns their names."""
+    connection.execute("SELECT pg_advisory_lock(%s)", (_LOCK,))  # until the last step is done
+    try:
+        return _migrate(connection)
+    finally:
+        if not connection.broken:
+            connection.execute("SELECT pg_advisory_unlock(%s)", (_LOCK,))
+
+
+def _migrate(connection: psycopg.Connection[Any]) -> list[str]:
     done = []
     for step in migrations():
         with connection.transaction():
-            connection.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK,))
             connection.execute("CREATE SCHEMA IF NOT EXISTS aibom")
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS aibom.schema_migrations (version integer PRIMARY KEY,"
@@ -183,22 +204,27 @@ def create_organization(connection: psycopg.Connection[Any], slug: str) -> bool:
     ).rowcount == 1
 
 
-def grant(connection: psycopg.Connection[Any], slug: str, login: str) -> None:
-    """Let a database login open an organization, to read it and to add to it."""
+def grant(
+    connection: psycopg.Connection[Any], slug: str, login: str, role: str | None = None
+) -> None:
+    """Let a database login open an organization.  None: developer, or the role it has."""
     check_schema(connection)
-    role = connection.execute(
+    if role is not None and role not in ROLES:
+        raise StoreError(f"a role is one of: {', '.join(ROLES)}")
+    known = connection.execute(
         "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = %s", (login,)
     ).fetchone()
-    if role is None:
+    if known is None:
         raise NotFound(f"the database has no login '{login}'")
-    if role[0]:
+    if known[0]:
         raise StoreError(f"'{login}' is not bound by row-level security; use an ordinary login")
     with connection.transaction():
         found = connection.execute(
-            "INSERT INTO aibom.memberships (org_id, login)"
-            " SELECT org_id, %s FROM aibom.organizations WHERE slug = %s"
-            " ON CONFLICT (org_id, login) DO UPDATE SET login = excluded.login",
-            (login, slug),
+            "INSERT INTO aibom.memberships AS m (org_id, login, role)"
+            " SELECT org_id, %(login)s, coalesce(%(role)s, 'developer')"
+            " FROM aibom.organizations WHERE slug = %(slug)s"
+            " ON CONFLICT (org_id, login) DO UPDATE SET role = coalesce(%(role)s, m.role)",
+            {"login": login, "role": role, "slug": slug},
         )
         if found.rowcount != 1:
             raise NotFound(f"no organization '{slug}'")
@@ -220,11 +246,21 @@ def _grant_tables(connection: psycopg.Connection[Any], login: str) -> None:
                 columns, sql.Identifier("aibom", table), who
             )
         )
+    for table, names in _ADD.items():
+        columns = sql.SQL(", ").join(sql.Identifier(name) for name in names)
+        connection.execute(
+            sql.SQL("REVOKE ALL ON {} FROM {}").format(sql.Identifier("aibom", table), who)
+        )
+        connection.execute(
+            sql.SQL("GRANT SELECT, INSERT ({}) ON {} TO {}").format(
+                columns, sql.Identifier("aibom", table), who
+            )
+        )
     connection.execute(sql.SQL("GRANT USAGE ON SCHEMA aibom TO {}").format(who))
     connection.execute(
         sql.SQL(
             "GRANT EXECUTE ON FUNCTION aibom.is_member(uuid), aibom.current_org(),"
-            " aibom.prune() TO {}"
+            " aibom.prune(), aibom.current_role_name(), aibom.may_decide(uuid, text) TO {}"
         ).format(who)
     )
 

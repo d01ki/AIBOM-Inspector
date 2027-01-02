@@ -19,7 +19,9 @@ from aibom.inventory import Inventory
 from aibom.models.analysis import AnalysisStatus
 from aibom.org_policy import Policy, PolicyError, load_policy, render_policy
 from aibom.policy import analysis_quality
+from aibom.store.approvals import Approval, ApprovalState
 from aibom.store.database import (
+    ROLES,
     StoreError,
     connect,
     create_organization,
@@ -76,10 +78,14 @@ def org_create(organization: Annotated[str, typer.Argument()]) -> None:
 def grant_command(
     organization: Annotated[str, typer.Argument()],
     login: Annotated[str, typer.Argument(help="Existing database login.")],
+    role: Annotated[
+        str | None,
+        typer.Option("--role", help=f"{'|'.join(ROLES)}. A new member is a developer."),
+    ] = None,
 ) -> None:
-    """Let a database login read and add results of an organization (owner only)."""
+    """Let a database login open an organization, or change its role (owner only)."""
     with _errors(), connect() as database:
-        grant(database, organization, login)
+        grant(database, organization, login, role)
     console.print(f"{escape(login)} may open {escape(organization)}")
 
 
@@ -335,7 +341,7 @@ def policy_check(
             output.write_text(json.dumps(rows, indent=2), encoding="utf-8")
     for item in results:
         console.print(f"[bold]{escape(item.project)} / {escape(item.environment)}[/bold]")
-        render_policy(console, item.result, rows=10)
+        render_policy(console, item.result, rows=10, ids=True)
     hit = sum(any(i.state == "violation" for i in item.result.items) for item in results)
     console.print(f"{hit} of {len(results)} scanned environment(s) "
                   + ("would be affected" if trial else "have violations"))
@@ -369,6 +375,110 @@ def policy_log(
                 + ("  blocked" if result.result.blocked else ""),
                 soft_wrap=True, highlight=False,
             )
+
+
+Request = Annotated[UUID, typer.Argument(help="Id of the request.")]
+Note = Annotated[str, typer.Option("--note", help="Kept with the decision.")]
+
+
+@store_app.command("approval-request")
+def approval_request(
+    item: Annotated[str, typer.Argument(help="Item, as `aibom store policy-check` shows it.")],
+    org: Organization,
+    project: Project,
+    reason: Annotated[str, typer.Option("--reason", help="Why it is acceptable.")],
+    until: Annotated[datetime, typer.Option("--until", formats=["%Y-%m-%d"],
+                                            help="First day (UTC) without the approval.")],
+    environment: Annotated[str, typer.Option("--environment", "-e")] = "default",
+) -> None:
+    """Ask that one thing which breaks the policy is accepted until a day."""
+    with _errors(), connect() as database:
+        made = PolicyBook(OrgStore(database, org)).request(
+            project, environment, item, reason=reason, until=until.replace(tzinfo=timezone.utc)
+        )
+    _show_approval(made)
+
+
+@store_app.command("approvals")
+def approvals(
+    org: Organization,
+    project: Annotated[str | None, typer.Option("--project")] = None,
+    state: Annotated[ApprovalState | None, typer.Option("--state")] = None,
+    output: Output = None,
+) -> None:
+    """List requests and approvals, latest first."""
+    with _errors():
+        with connect() as database:
+            found = PolicyBook(OrgStore(database, org)).approvals(project, state)
+        if output is not None:
+            rows = [item.model_dump(mode="json") for item in found]
+            output.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    for item in found:
+        _show_approval(item)
+    if not found:
+        console.print("No requests.")
+
+
+@store_app.command("approve")
+def approve(request: Request, org: Organization, note: Note = "") -> None:
+    """Accept a request of somebody else (role approver)."""
+    _decide(request, org, ApprovalState.APPROVED, note)
+
+
+@store_app.command("reject")
+def reject(request: Request, org: Organization, note: Note = "") -> None:
+    """Refuse a request (role approver)."""
+    _decide(request, org, ApprovalState.REJECTED, note)
+
+
+@store_app.command("withdraw")
+def withdraw(request: Request, org: Organization) -> None:
+    """Take a request of one's own back."""
+    _decide(request, org, ApprovalState.WITHDRAWN, "")
+
+
+@store_app.command("revoke-approval")
+def revoke_approval(request: Request, org: Organization, note: Note = "") -> None:
+    """End an approval before its last day (role approver)."""
+    _decide(request, org, ApprovalState.REVOKED, note)
+
+
+def _decide(request: UUID, org: str, decision: ApprovalState, note: str) -> None:
+    with _errors(), connect() as database:
+        done = PolicyBook(OrgStore(database, org)).decide(request, decision, note)
+    _show_approval(done)
+
+
+def _show_approval(item: Approval) -> None:
+    who = f" by {item.revoked_by or item.decided_by}" if item.decided_by else ""
+    console.print(
+        escape(
+            f"{item.request_id}  {item.state.value}{who}  {item.project}/{item.environment}  "
+            f"{item.rule}  {item.subject}: {item.finding}  until {item.expires_at.date()}  "
+            f"asked by {item.requested_by}: {item.reason}"
+        ), soft_wrap=True, highlight=False,
+    )
+
+
+@store_app.command("audit")
+def audit(
+    org: Organization,
+    limit: Annotated[int, typer.Option(min=1, max=100_000)] = 100,
+    output: Output = None,
+) -> None:
+    """Show who did what, latest first (role approver)."""
+    with _errors():
+        with connect() as database:
+            found = PolicyBook(OrgStore(database, org)).audit(limit)
+        if output is not None:
+            rows = [item.model_dump(mode="json") for item in found]
+            output.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    for item in found:
+        console.print(
+            escape(f"{item.number}  {item.at.isoformat(timespec='seconds')}  {item.login}  "
+                   f"{item.action}  {item.target}  {json.dumps(item.details, sort_keys=True)}"),
+            soft_wrap=True, highlight=False,
+        )
 
 
 def _policy(path: Path) -> Policy:

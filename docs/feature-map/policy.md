@@ -8,10 +8,13 @@ Checks models, destinations, new capabilities and coverage against rules from ou
 
 - `aibom policy-check <path> --policy FILE [--baseline DIR] [--trial] [-o FILE]`
 - `aibom store policy-set | policy-check | policy-log`
+- `aibom store approval-request | approvals | approve | reject | withdraw | revoke-approval`
+- `aibom store audit`
 
 ## Source
 
-`src/aibom/org_policy.py`, and `src/aibom/store/policies.py` for stored runs.
+`src/aibom/org_policy.py`, and `src/aibom/store/policies.py`, `src/aibom/store/approvals.py` for
+stored runs.
 
 ## Depends on
 
@@ -28,11 +31,12 @@ A policy that is missing, invalid, or inside of the scanned code: exit code 2.
 ## Boundaries
 
 - Nothing in the scanned code can relax the policy, its data manifest included.
+- Nobody approves their own request; an approval ends, and covers one exact item.
 - Not known and not evaluated are neither met nor a violation.
 
 ## How to verify
 
-`pytest tests/test_org_policy.py`; the smoke check below.
+`pytest tests/test_org_policy.py tests/test_store_approvals.py`; the smoke check below.
 
 ## Expected results
 
@@ -51,7 +55,7 @@ Stored runs have no destinations of tools. A new kind of `CapabilityChange` need
 {
   "id": "policy",
   "paths": ["src/aibom/org_policy.py", "examples/org-policy/**"],
-  "tests": ["tests/test_org_policy.py"],
+  "tests": ["tests/test_org_policy.py", "tests/test_store_approvals.py"],
   "smoke": [
     {
       "name": "an agent that gains a write is blocked",

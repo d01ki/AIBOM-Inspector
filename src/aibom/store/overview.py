@@ -387,6 +387,7 @@ class Overview:
         criticality: str | None = None,
     ) -> AssetRow:
         """Set who is responsible and how much depends on it; "" clears, None keeps."""
+        self._store.need("developer")
         if owner is not None:
             owner = " ".join(owner.split())
             if len(owner) > 200 or not owner.isprintable():

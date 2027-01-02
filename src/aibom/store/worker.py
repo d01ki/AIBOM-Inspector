@@ -92,6 +92,7 @@ class Worker:
 
     def run(self, *, once: bool = False, report: Callable[[str], None] = lambda _: None) -> int:
         """Work until ``stop`` is set, or with ``once`` until nothing waits."""
+        self._queue.check_role()
         remove_forgotten(self._work)
         done = 0
         while not self.stop.is_set():

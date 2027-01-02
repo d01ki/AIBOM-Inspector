@@ -19,7 +19,7 @@ from typer.testing import CliRunner
 
 from aibom.cli import app
 from aibom.store import database, jobs, scan_process, worker
-from aibom.store.database import NotFound, StoreError, connect, grant, migrate, set_retention
+from aibom.store.database import NotFound, StoreError, connect, migrate, set_retention
 from aibom.store.jobs import JobQueue, LeaseLost
 from aibom.store.results import OrgStore
 from aibom.store.worker import Limits, Worker, remove_forgotten
@@ -434,7 +434,9 @@ def test_members_from_before_get_the_new_rights(admin: str, monkeypatch: Any) ->
         monkeypatch.setattr(database, "_grant_tables", lambda *_: None)
         migrate(db)
         database.create_organization(db, "acme")
-        grant(db, "acme", "alice")
+        # As the version of that time did it.
+        db.execute("INSERT INTO aibom.memberships (org_id, login)"
+                   " SELECT org_id, 'alice' FROM aibom.organizations")
         monkeypatch.setattr(database, "migrations", lambda: steps)
         monkeypatch.setattr(database, "_grant_tables", rights[1])
         assert migrate(db) == STEPS[1:]

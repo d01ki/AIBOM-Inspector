@@ -78,6 +78,7 @@ class JobQueue:
         environment: str = "default", create: bool = False, max_attempts: int = 3,
     ) -> Job:
         """Ask for a scan.  One that waits already is returned, not added again."""
+        self._store.need("developer")
         source = check_source(source)
         if ref is not None:
             if source.startswith("dir:"):
@@ -127,6 +128,7 @@ class JobQueue:
 
     def cancel(self, job_id: UUID) -> Job:
         """A waiting job ends at once, a running one when its worker sees it."""
+        self._store.need("developer")
         with self._store.transaction() as db:
             db.execute(
                 "UPDATE aibom.jobs SET cancel_requested = true,"
@@ -138,6 +140,10 @@ class JobQueue:
         return self.get(job_id)
 
     # -- for a worker ----------------------------------------------------------------
+
+    def check_role(self) -> None:
+        """For a worker, which would else wait for jobs that it can never have."""
+        self._store.need("developer")
 
     def claim(self) -> Claim | None:
         """The next job for this worker, or None."""
