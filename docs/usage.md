@@ -248,6 +248,15 @@ aibom scan ./app --identity-manifest aibom-identity.yaml -o inv.json  # adds "ag
 aibom scan --help   # everything else: confidence filter, detector/rule control, HF cache
 ```
 
+### Read the BOM of somebody else
+
+```bash
+pip install "aibom[sbom]"
+aibom import-bom vendor.cdx.json --key vendor.pub.pem   # valid? signed by whom? what is lost?
+```
+
+See [bom-import.md](bom-import.md).
+
 ### Keep results in a database
 
 Optional, and described in [store.md](store.md):

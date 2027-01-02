@@ -9,6 +9,7 @@ import contextlib
 import json
 import os
 import sys
+from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -47,6 +48,8 @@ from aibom.agent_security.scenario import (
     scenario_root,
     write_artifacts,
 )
+from aibom.bom_import import MAX_BOM_BYTES, BomImport, MissingLibrary, import_bom
+from aibom.bom_signature import MAX_KEY_BYTES, SignatureError
 from aibom.cache import CacheLocationError, ScanCache
 from aibom.capability_drift import (
     CapabilityChange,
@@ -1593,6 +1596,88 @@ def mcp_diff(
         _write_or_exit(output, report.model_dump_json(indent=2), "MCP comparison")
     if _mcp_gate(report, threshold):
         raise typer.Exit(code=1)
+
+
+@app.command("import-bom")
+def import_bom_command(
+    bom: Annotated[Path, typer.Argument(help="CycloneDX JSON document of somebody else.")],
+    key: Annotated[
+        Path | None,
+        typer.Option("--key", help="Public key (PEM) of the publisher, which you got from "
+                     "somewhere else than the document. Exits 1 unless it verifies."),
+    ] = None,
+    signature: Annotated[
+        Path | None,
+        typer.Option("--signature", help="Signature in a file of its own (needs --key)."),
+    ] = None,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write everything as JSON.")
+    ] = None,
+) -> None:
+    """Read a CycloneDX BOM: is it valid and signed, what does it say, what gets lost.
+
+    Exits 0 if it was read, 1 if a signature is wrong or --key did not verify it, 2 if it
+    is malformed. Needs the 'sbom' extra; contacts nobody.
+    """
+    try:
+        for path, limit in ((bom, MAX_BOM_BYTES), (key, MAX_KEY_BYTES),
+                            (signature, MAX_KEY_BYTES)):
+            if path is not None and path.stat().st_size > limit:
+                raise SignatureError(f"{path.name} is too large (limit {limit} bytes)")
+        result = import_bom(
+            bom.read_bytes(), bom.name, key=key.read_bytes() if key else None,
+            signature=signature.read_bytes() if signature else None,
+        )
+    except OSError as exc:
+        name = Path(str(exc.filename)).name
+        console.print(f"error: cannot read {name}: {exc.strerror}", markup=False)
+        raise typer.Exit(code=2) from None
+    except (SignatureError, MissingLibrary) as exc:
+        console.print(f"error: {exc}", markup=False, soft_wrap=True)
+        raise typer.Exit(code=2) from None
+    _render_bom_import(result)
+    if output is not None:
+        _write_or_exit(output, result.model_dump_json(indent=2), "imported BOM")
+    if result.status == "malformed":
+        raise typer.Exit(code=2)
+    if result.status == "failed" or (key is not None and result.status != "verified"):
+        raise typer.Exit(code=1)
+
+
+def _render_bom_import(result: BomImport, rows: int = 30) -> None:
+    def say(text: str) -> None:
+        console.print(text, markup=False, highlight=False, soft_wrap=True)
+
+    say(f"{result.file}: {result.status.replace('_', ' ')}")
+    for problem in result.problems:
+        say(f"  {problem}")
+    if result.signature is not None:
+        check = result.signature
+        about = ", ".join(part for part in (check.form, check.algorithm) if part)
+        say(f"  signature: {check.reason}" + (f" ({about})" if about else ""))
+    if (made := result.provenance) is not None:
+        say("stated by the document" + ("" if made.proven else ", not proven") + ":")
+        for label, value in (
+            ("about", made.subject), ("made at", made.timestamp),
+            ("by", ", ".join([*made.authors, *filter(None, [made.manufacturer])])),
+            ("supplier", made.supplier), ("with", ", ".join(made.tools)),
+            ("phase", ", ".join(made.lifecycles)),
+            ("format", f"CycloneDX {made.spec_version}"),
+        ):
+            say(f"  {label}: {value or 'not stated'}")
+    if result.inventory is None:
+        say("nothing was imported")
+        return
+    counts = Counter(entity.type.value for entity in result.inventory.entities)
+    say(f"read: {result.components_read} component(s), {result.services_read} service(s); "
+        f"kept: " + (", ".join(f"{n} {kind}" for kind, n in sorted(counts.items())) or "nothing")
+        + f"; {len(result.inventory.relationships)} dependencies")
+    if result.losses:
+        say("not kept:")
+    for loss in result.losses[:rows]:
+        say(f"  {loss.count}x {loss.what}: {loss.reason} (e.g. {loss.examples[0]})")
+    if len(result.losses) > rows:
+        say(f"  ... and {len(result.losses) - rows} more; --output has all")
 
 
 @app.command()

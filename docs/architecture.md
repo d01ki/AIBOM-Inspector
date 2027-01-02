@@ -100,6 +100,12 @@ layer only inferred from the name never causes a split.
 nothing itself. It takes the policy of the organization and the `[policy]` of the repository
 as two separate inputs, so that the second can only add. See [policy.md](policy.md).
 
+## BOM import
+
+`bom_import.py` reads a CycloneDX document into an inventory of its own, which stays apart from
+the results of a scan. `bom_signature.py` says whether the caller's key made its signature. What
+was not read from the document is reported as lost. See [bom-import.md](bom-import.md).
+
 ## Result store
 
 `aibom.store` keeps results in PostgreSQL. It is optional: only `aibom store` uses it, and

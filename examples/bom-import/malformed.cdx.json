@@ -1,0 +1,69 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:6b1f3c0e-5d0c-4a55-9f0e-2f1b8f6f7a10",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-01T09:00:00Z",
+    "lifecycles": [
+      {
+        "phase": "build"
+      }
+    ],
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "name": "example-bom-maker",
+          "version": "3.1"
+        }
+      ]
+    },
+    "manufacturer": {
+      "name": "Example Vendor"
+    },
+    "component": {
+      "type": "application",
+      "bom-ref": "app",
+      "name": "support-assistant",
+      "version": "2.4.0"
+    }
+  },
+  "components": [
+    {
+      "type": "robot",
+      "name": "x"
+    }
+  ],
+  "services": [
+    {
+      "bom-ref": "api",
+      "name": "ticket-api",
+      "endpoints": [
+        "https://tickets.example.com/v2"
+      ],
+      "authenticated": true
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "app",
+      "dependsOn": [
+        "model",
+        "lib",
+        "api"
+      ]
+    },
+    {
+      "ref": "model",
+      "dependsOn": [
+        "lib"
+      ]
+    },
+    {
+      "ref": "lib",
+      "dependsOn": []
+    }
+  ]
+}

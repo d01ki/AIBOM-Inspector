@@ -37,6 +37,12 @@ server = [
 db = [
     "psycopg[binary]>=3.1",
 ]
+# Only for `aibom import-bom`: the CycloneDX schema, and signatures.
+sbom = [
+    "cyclonedx-python-lib[validation]>=11",
+    "cryptography>=42",
+    "rfc8785>=0.1.4",
+]
 dev = [
     "pytest>=8.0",
     "pytest-cov>=5.0",
@@ -48,7 +54,9 @@ dev = [
     # Starlette >= 1.x prefers httpx2 for TestClient and warns on plain httpx;
     # httpx stays for older Starlette and for Python 3.10 (httpx2 needs 3.11+).
     "httpx2>=2.18; python_version >= '3.11'",
-    "cyclonedx-python-lib[validation]>=8",
+    "cyclonedx-python-lib[validation]>=11",
+    "cryptography>=42",
+    "rfc8785>=0.1.4",
     "psycopg[binary]>=3.1",
 ]
 
@@ -100,7 +108,7 @@ files = ["src/aibom"]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["tomllib", "tomli"]
+module = ["tomllib", "tomli", "jsonschema.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

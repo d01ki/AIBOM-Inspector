@@ -144,7 +144,8 @@ For a Python installation, run `pip install -e ".[server]"`, then
   [MCP manifest](docs/mcp-manifest.md) ·
   [Governance evidence](docs/governance.md) ·
   [Organization policy](docs/policy.md) ·
-  [Result store](docs/store.md)
+  [Result store](docs/store.md) ·
+  [BOM of somebody else](docs/bom-import.md)
 - [Benchmark](docs/benchmark-methodology.md): 20 pinned public repositories,
   ground truth written before scanning ·
   [Known limitations](docs/limitations.md)
