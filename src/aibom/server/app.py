@@ -67,7 +67,6 @@ from aibom.server.clone import CloneError, clone_repo, normalize_ref, normalize_
 from aibom.server.limits import BodyLimit, ClientLimits, client_key
 from aibom.server.results import ResultCache
 from aibom.service import ScanResult, run_scan
-from aibom.source_changes import cited_files, snapshot, source_changes
 from aibom.vuln.osv import group_by_package
 
 # A cloner takes a URL (and optional git ref) and returns a context manager
@@ -270,7 +269,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     port = os.environ.get("AIBOM_PORT") or os.environ.get("PORT") or "8000"
     print(
         f"\n  AIBOM Inspector is ready -- open  http://localhost:{port}  in your browser\n"
-        "  Quick demo: click \"Explore demo\" (no URL or network needed)\n"
+        "  Quick demo: click \"Try the bundled sample\" (no URL or network needed)\n"
         "  CLI demo:   docker compose run --rm demo\n"
         f"  (from another machine: http://<this-host's-IP>:{port})\n",
         flush=True,
@@ -438,7 +437,6 @@ def create_app() -> FastAPI:
                 )
                 base_agents = _agent_report(base_path, baseline, f"{display}@{req.base_ref}")
                 base_mcp = _mcp_manifest(base_path)
-                base_text = snapshot(base_path, baseline.inventory.stats.files_read)
             with slots.held(client), cloner(req.repo_url, ref=req.head_ref) as head_path:
                 candidate = run_scan(
                     head_path,
@@ -448,7 +446,6 @@ def create_app() -> FastAPI:
                 )
                 head_agents = _agent_report(head_path, candidate, f"{display}@{req.head_ref}")
                 head_mcp = _mcp_manifest(head_path)
-                head_text = snapshot(head_path, candidate.inventory.stats.files_read)
         except CloneError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         payload = _to_drift_payload(baseline, candidate)
@@ -463,9 +460,6 @@ def create_app() -> FastAPI:
             Revision(scan=baseline, agents=base_agents, mcp=base_mcp),
             Revision(scan=candidate, agents=head_agents, mcp=head_mcp),
         ).model_dump(mode="json")
-        payload["source_changes"] = source_changes(
-            base_text, head_text, cited_files(payload["drift"]["changes"])
-        )
         return payload
 
     @app.post("/api/diff/demo")
@@ -500,22 +494,17 @@ def create_app() -> FastAPI:
         other = "fixed" if fixed_revision else "baseline"
         baseline = run_scan(baseline_path, display_target=f"{prefix}/{other}")
         sides = [
-            (baseline, _agent_report(baseline_path, baseline, f"{prefix}/{other}"),
-             snapshot(baseline_path, baseline.inventory.stats.files_read)),
-            (candidate, _agent_report(candidate_path, candidate, f"{prefix}/candidate"),
-             snapshot(candidate_path, candidate.inventory.stats.files_read)),
+            (baseline, _agent_report(baseline_path, baseline, f"{prefix}/{other}")),
+            (candidate, _agent_report(candidate_path, candidate, f"{prefix}/candidate")),
         ]
         if fixed_revision:
             sides.reverse()
-        (old, old_agents, old_text), (new, new_agents, new_text) = sides
+        (old, old_agents), (new, new_agents) = sides
         payload = _to_drift_payload(old, new)
         payload["capabilities"] = _capability_payload(old, new, old_agents, new_agents)
         payload["change_graph"] = compare_graphs(
             Revision(scan=old, agents=old_agents), Revision(scan=new, agents=new_agents)
         ).model_dump(mode="json")
-        payload["source_changes"] = source_changes(
-            old_text, new_text, cited_files(payload["drift"]["changes"])
-        )
         return payload
 
     @app.post("/api/sarif")
