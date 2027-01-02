@@ -33,6 +33,7 @@ HOST = "127.0.0.1"
 _PAGES = Path(__file__).parent / "web"
 _CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+    "font-src 'self'; "
     "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
 Text = Annotated[str | None, Query(max_length=200)]
@@ -125,6 +126,9 @@ def create_dashboard(
         ("/dashboard.js", _PAGES, "dashboard.js", "text/javascript"),
         ("/dashboard.css", _PAGES, "dashboard.css", "text/css"),
         ("/app.css", web, "app.css", "text/css"),  # one look for both pages
+        ("/fonts.css", web, "fonts.css", "text/css"),
+        *((f"/fonts/{name}", web, f"fonts/{name}", "font/woff2")
+          for name in ("Geist-Variable.woff2", "GeistMono-Variable.woff2")),
         ("/favicon.svg", web, "favicon.svg", "image/svg+xml"),
     ):
         app.add_api_route(path, page(folder, name, media), methods=["GET"])

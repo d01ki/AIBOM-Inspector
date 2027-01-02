@@ -131,6 +131,9 @@ def check(page: Any, base: str, out: Path) -> tuple[dict[str, Any], list[str]]:
     expect("the asset shows its line", "a.py:3" in text)
     expect("the asset shows its owner", "ML platform" in text and "High" in text)
     page.screenshot(path=str(out / "ui-store-asset.png"), full_page=True)
+    fonts = page.evaluate("async () => { await document.fonts.ready; return [...document.fonts]"
+                          ".filter(f => f.status === 'loaded').map(f => f.family); }")
+    expect("the page uses its own fonts", set(fonts) == {"Geist", "Geist Mono"})
 
     page.goto(f"{base}/#/findings/broken/prod")
     text = opened("broken / prod")

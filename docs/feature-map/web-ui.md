@@ -107,8 +107,8 @@ What broke before, and the check that now holds it:
 - The first version of the source diff returned short lines of a multi-line prompt.
   `tests/test_redaction.py` searches `/api/diff` for planted prompts, and
   `tests/test_source_changes.py` holds the multi-line case.
-- The store's dashboard shares `app.css` but its content policy allows no fonts, so
-  `@font-face` lives in `fonts.css`, which only the main page loads.
+- The store's dashboard shares `app.css` and `fonts.css`, but serves only files it names.
+  A new font needs a route in `src/aibom/store/dashboard.py`.
 - Style rules (no gradient, no shadow, local files only, one demo, every icon defined)
   are checked in `tests/test_web_ui.py`; `verify_ui.py --fixture demos` checks the
   rendered page for the same, for names of controls and for requests to other hosts.
