@@ -67,6 +67,9 @@ SDK or dataset to everything that uses it. It is the only step that follows rela
 one to the next: a shortest-path search that visits a component once, prefers proven to
 assumed relations, and reports the limit that stopped it.
 
+`data_flows.data_flows` joins the same agents with `aibom-data.yaml` (`data_manifest.py`):
+who gets classified data, which ways out that agent has, and the state of each control.
+
 `change_graph.compare_graphs` lays two revisions over each other for `/api/diff` and
 the Compare view. It adds agents and what they use, from the analyses that know it:
 

@@ -169,7 +169,7 @@ _ENUM_KEYS = frozenset({
     "usage", "change_type", "bomFormat", "specVersion", "edge_type", "reachable",
     "strength", "privileged", "impact", "confidence_level", "lifecycle", "match",
     "severity_rule", "operation_class", "effect", "decision", "mode", "level",
-    "change",
+    "change", "sending",
 })
 
 
@@ -507,6 +507,70 @@ def _affected_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any], l
     return checks, failures
 
 
+def _data_flow_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any], list[str]]:
+    """The example's data flows: can be sent, was sent and the controls are told apart."""
+    from aibom.agent_security.analyzer import analyze
+    from aibom.data_flows import data_flows
+    from aibom.data_manifest import DEFAULT_DATA_MANIFEST, load_data_manifest
+    from aibom.service import run_scan
+
+    root = Path(__file__).parents[1] / "examples" / "data-flows"
+    scan = run_scan(root)
+    agents = analyze(root, scan.inventory, display_target="data-flows")
+    report = data_flows(
+        scan, agents, load_data_manifest(root, DEFAULT_DATA_MANIFEST), root
+    ).model_dump(mode="json")
+    failures: list[str] = []
+    checks: dict[str, Any] = {}
+
+    def sample(change: dict[str, Any] | None) -> None:
+        def answer(route: Any) -> None:
+            response = route.fetch()
+            payload = response.json()
+            route.fulfill(
+                response=response, json=payload | ({"data_flows": change} if change else {})
+            )
+
+        page.route("**/api/demo", answer)
+        page.goto(f"http://127.0.0.1:{port}/")
+        page.locator("#runDemo").click()
+        page.wait_for_selector("#securitySummary .headline", timeout=60_000)
+        page.locator("#dataTab").click()
+        page.unroute("**/api/demo")
+
+    page.set_viewport_size({"width": 1280, "height": 1000})
+    sample(None)
+    checks["without_manifest"] = page.locator("#dataStatus").inner_text()
+    if "no aibom-data.yaml" not in checks["without_manifest"]:
+        failures.append("data flows: the missing manifest is not reported")
+    if page.locator("#dataPlaces tbody tr").count() == 0:
+        failures.append("data flows: the sample's destinations are not listed")
+    sample(report)
+    text = page.locator("#dataFlowTable").inner_text()
+    rows = page.locator("#dataFlowTable tbody tr").count()
+    checks |= {"rows": rows, "status": page.locator("#dataStatus").inner_text()}
+    if rows != len(report["flows"]):
+        failures.append("data flows: the table does not have the report's flows")
+    for words in ("Can be sent", "No path in the code", "Recorded", "No record supplied",
+                  "In place", "Missing", "Not confirmed"):
+        if words not in text:
+            failures.append(f"data flows: '{words}' is not shown")
+    page.locator("#dataSection").screenshot(path=str(out / f"ui-{DEMOS}-data-flows.png"))
+    page.set_viewport_size({"width": 390, "height": 900})
+    checks["overflow_390"] = page.evaluate(
+        "() => document.documentElement.scrollWidth - document.documentElement.clientWidth"
+    )
+    if checks["overflow_390"] > 0:
+        failures.append("data flows: the page scrolls sideways at 390 px")
+    sample(_taint(report))
+    checks["injection"] = page.evaluate(
+        "() => [window.__xss || 0, document.querySelectorAll('[data-pwned]').length]"
+    )
+    if any(checks["injection"]):
+        failures.append("data flows: repository data was rendered as markup")
+    return checks, failures
+
+
 def _graph_checks(page: Any, host: str, legend: str, detail: str) -> dict[str, Any]:
     """Count nodes/edges/arrows in one graph and read the best-connected node's panel."""
     checks: dict[str, Any] = {
@@ -615,6 +679,9 @@ def run_demos(out: Path) -> int:
             failures += problems
             checks, problems = _affected_checks(page, port, out)
             report["checks"]["affected"] = checks
+            failures += problems
+            checks, problems = _data_flow_checks(page, port, out)
+            report["checks"]["data-flows"] = checks
             failures += problems
             checks, problems = _injection_checks(page, port)
             report["checks"]["injection"] = checks

@@ -338,6 +338,22 @@ their limits above apply. In addition:
   that says so.
 - On the web server the answer comes from the kept scan, for 15 minutes by default.
 
+## Data flows
+
+- The classification, approvals and records are what the project states. The tool checks
+  that a named document exists, not what is in it.
+- A flow is found per agent: it gets the data and has a way out. The value itself is not
+  followed, so a tool that returns only a summary of the data counts as well. Data that
+  code outside of an agent's tools sends is not found, and neither is a tool that reads the
+  data and sends it on by itself, without an argument from the model.
+- Only the model's provider is taken as the destination of a model call. An endpoint from an
+  environment variable (`OPENAI_BASE_URL`), a proxy or a gateway is not seen.
+- A host is named only if the code fixes it at the call, as a text or a module constant.
+  For a TypeScript or JavaScript tool the address must be on the line of the call.
+- Cloud reads, handoffs and MCP connections are known for the OpenAI Agents SDK in Python.
+  For other agents, name the data by `tools` or `prompts`.
+- What a local (stdio) MCP server sends on is listed as not known.
+
 ## Confidential text in reports
 
 Redaction works on patterns. It can miss a credential in a form it does not know

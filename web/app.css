@@ -301,6 +301,9 @@ a.src:hover code { text-decoration: underline; }
 .affected-form input[type=number] { width: 110px; }
 #affectedStatus { margin: 8px 0; }
 .affected-notes { list-style: none; margin-top: 12px; }
+.data-controls { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+#dataDestinations h3 { margin: 20px 0 8px; font-size: 18px; }
+#dataSection td { overflow-wrap: anywhere; }
 .affected-path { margin: 0; padding-left: 20px; overflow-wrap: anywhere; }
 .graph-canvas { overflow: auto; max-height: 70vh; background: var(--surface);
   border: 1px solid var(--border); border-radius: 10px; }

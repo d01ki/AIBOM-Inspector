@@ -329,6 +329,7 @@ function renderScan(d) {
   renderInventory(d);
   renderMinimumElements(d.minimum_elements, d);
   renderAgentSecurity(d.agent_security, d.inventory);
+  renderDataFlows(d.data_flows);
   // Lead with what needs doing: findings when there are any, else the packages.
   selectTab((d.findings || []).length ? "findings" : "deps");
   filterFindings();
@@ -2667,6 +2668,79 @@ function unknownsHtml(report) {
 }
 
 let agentModel = null;
+// Words first: a state is never told by color alone.
+const DATA_STATUS = {
+  missing_control: "A required control is missing.",
+  not_confirmed: "A required control is not confirmed. That is not proof that it is missing.",
+  no_open_control: "Every required control is confirmed.",
+  no_flow_found: "No way out was found for the classified data.",
+  not_classified: "The repository has no aibom-data.yaml, so it is not known which data is "
+    + "sensitive. These are the destinations that the code has.",
+};
+const SENDING = {
+  possible: "Can be sent", assumed: "Can be sent, if an assumption holds",
+  denied_by_policy: "Denied by the supplied policy", not_found: "No path in the code",
+};
+const CONTROL_STATE = { in_place: "✓ In place", missing: "✕ Missing", not_confirmed: "? Not confirmed" };
+
+function renderDataFlows(report) {
+  const shown = report && (report.error || report.flows.length || report.destinations.length
+    || report.not_known.length);
+  $("dataTab").hidden = !shown;
+  for (const id of ["dataFlows", "dataDestinations", "dataNotes"]) $(id).innerHTML = "";
+  if (!shown) return;
+  if (report.error) {
+    $("dataStatus").textContent = "The data manifest could not be used: " + report.error;
+    return;
+  }
+  $("dataStatus").textContent = DATA_STATUS[report.status] || report.status;
+  const cite = (ev) => forgeLink({ file: ev.file, line_start: ev.line },
+    ev.file + (ev.line ? ":" + ev.line : ev.pointer ? "#" + ev.pointer : ""),
+    report.source_url_template);
+  const cites = (items) => items.slice(0, 3).map(cite).join(", ");
+  const place = (external) => external === true ? "outside the organization"
+    : external === false ? "inside the organization" : "not stated whether outside";
+  const step = (s) => `<li>${esc(s.text)}<br>${cites(s.evidence)}`
+    + (s.assumption ? `<div class="muted">Assumed: ${esc(s.assumption)}</div>` : "") + "</li>";
+  const control = (c) => `<li><strong>${esc(CONTROL_STATE[c.state] || c.state)}</strong> `
+    + `${esc(c.kind.replace(/_/g, " "))}${c.required ? "" : ` <span class="muted">(not required)</span>`}`
+    + `<div class="muted">${esc(c.reason)}</div>${cites(c.evidence)}</li>`;
+  const seen = (o) => o.state !== "recorded" ? `<span class="muted">No record supplied</span>`
+    : `<strong>Recorded</strong>${o.last_seen ? ", last " + esc(o.last_seen) : ""}`
+      + `${o.note ? `<div class="muted">${esc(o.note)}</div>` : ""}<div>${cites(o.evidence)}</div>`;
+  if (report.flows.length) {
+    $("dataFlows").innerHTML = `<div class="tablewrap"><table id="dataFlowTable"><thead><tr>`
+      + `<th>Data → destination</th><th>Can it be sent?</th><th>Was it sent?</th><th>Controls</th>`
+      + `</tr></thead><tbody>` + report.flows.map(f => `<tr><td><strong>${esc(f.data)}</strong> `
+        + `(${esc(f.classification)}) → <strong>${esc(f.destination)}</strong>`
+        + `<div class="muted">${esc(place(f.external))}</div>`
+        + (f.agent ? `<div>by ${esc(f.agent)}</div>` : "") + `</td>`
+        + `<td><strong>${esc(SENDING[f.sending] || f.sending)}</strong>`
+        + `<ol class="affected-path">${f.steps.map(step).join("")}</ol></td>`
+        + `<td>${seen(f.observed)}</td>`
+        + `<td><ul class="data-controls">${f.controls.map(control).join("")}</ul></td></tr>`).join("")
+      + "</tbody></table></div>";
+  }
+  if (report.destinations.length) {
+    $("dataDestinations").innerHTML = `<h3>Destinations in the code</h3><div class="tablewrap">`
+      + `<table id="dataPlaces"><thead><tr><th>Destination</th><th>Kind</th><th>Used by</th>`
+      + `<th>Evidence</th></tr></thead><tbody>` + report.destinations.map(d =>
+        `<tr><td><strong>${esc(d.id)}</strong>${d.host && d.host !== d.id ? ` (${esc(d.host)})` : ""}`
+        + `<div class="muted">${esc(place(d.external))}</div></td>`
+        + `<td>${esc(d.kind.replace(/_/g, " "))}</td><td>${d.agents.map(esc).join("<br>")}</td>`
+        + `<td>${cites(d.evidence)}</td></tr>`).join("") + "</tbody></table></div>";
+  }
+  const notes = [
+    ...(report.flows_left_out ? [`${Number(report.flows_left_out)} more flows are left out.`] : []),
+    ...report.not_known.map(p => `Not known: ${esc(p.subject)}: ${esc(p.reason)} ${cites(p.evidence)}`),
+    ...report.incomplete.map(line => `Not read: ${esc(line)}`),
+  ];
+  if (notes.length) {
+    $("dataNotes").innerHTML = `<ul class="notice affected-notes">`
+      + notes.map(n => `<li>${n}</li>`).join("") + "</ul>";
+  }
+}
+
 function renderAgentSecurity(report, inventory) {
   const graphHost = $("agentGraph"), detailHost = $("agentDetail");
   const state = agentState(report);

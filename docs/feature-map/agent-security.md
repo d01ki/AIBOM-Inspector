@@ -32,6 +32,11 @@ Scan pipeline (`ProjectIndex`, prompt-flow tool bindings).
 Baseline → Candidate adds a privileged capability path. Fixed removes it. MCP
 tool filters are evaluated statically.
 
+`aibom data-flows <path>`, the scan's `data_flows` and the *Data flows* tab join the agents
+with `aibom-data.yaml` (`src/aibom/data_flows.py`, `src/aibom/data_manifest.py`): what can be
+sent, what a record shows, and controls in place, missing or not confirmed. Format:
+[data-manifest.md](../data-manifest.md).
+
 ## Error paths
 
 A manifest with unknown keys or credential-looking keys is rejected (`extra
@@ -48,6 +53,8 @@ identity edge (RUNS_AS is explicit only).
 | Check | Proves |
 |---|---|
 | `pytest tests/test_agent_security*.py` | the schema, IAM evaluator, MCP graph, drift, and SARIF |
+| `pytest tests/test_data_flows.py` | can be sent vs. was sent, missing vs. not confirmed, hosts, a wrong manifest |
+| `python scripts/verify_ui.py --fixture demos` (`data-flows`) | the tab names every state in words, and the sample without a manifest lists destinations only |
 | smoke: both `demo --scenario …` with `--output-dir` | the scenarios run offline and write every stage report |
 | smoke: `demo --scenario nope` | a clean rejection (exit 2) |
 
@@ -69,6 +76,9 @@ Only the AWS identity-policy subset is supported. Other clouds produce
   "id": "agent-security",
   "paths": [
     "src/aibom/agent_security/**",
+    "src/aibom/data_flows.py",
+    "src/aibom/data_manifest.py",
+    "examples/data-flows/**",
     "examples/agent-privilege-drift/**",
     "examples/mcp-tool-exposure/**"
   ],
@@ -76,9 +86,18 @@ Only the AWS identity-policy subset is supported. Other clouds produce
     "tests/test_agent_security.py",
     "tests/test_agent_security_coverage.py",
     "tests/test_agent_security_mcp.py",
-    "tests/test_agent_security_p1.py"
+    "tests/test_agent_security_p1.py",
+    "tests/test_data_flows.py"
   ],
   "smoke": [
+    {
+      "name": "data flows of the example",
+      "cmd": ["{py}", "-m", "aibom.cli", "data-flows", "examples/data-flows",
+              "-o", "{out}/data-flows.json"],
+      "expect_exit": 0,
+      "expect_output": "missing control",
+      "expect_files": ["{out}/data-flows.json"]
+    },
     {
       "name": "agent-privilege-drift scenario",
       "cmd": ["{py}", "-m", "aibom.cli", "demo", "--scenario", "agent-privilege-drift",

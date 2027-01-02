@@ -521,6 +521,13 @@ not in the scan. In the web app it is "What uses it?" below the AI usage map; th
 `GET /api/results/{result_id}/affected?start=model:gpt-4o&max_depth=10&max_items=200`, and
 a scan lists its starts in `usage_starts`.
 
+### Where classified data can go
+
+`aibom data-flows .` joins the agents with `aibom-data.yaml`, which states what data is
+sensitive, where it may go, and what controls that. It keeps apart what *can* be sent and
+what a record shows *was* sent, and controls that are missing from controls that nobody
+confirmed. Format and meaning of each state: [data manifest](data-manifest.md).
+
 ### Scanning again after a change
 
 With `--cache-dir`, a scan keeps what it found and analyzes only what changed the

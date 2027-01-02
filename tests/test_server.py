@@ -738,3 +738,24 @@ def test_the_search_for_users_rejects_bad_requests(client: TestClient) -> None:
         assert client.get(demo, params={"start": "sdk:openai"} | bad).status_code == 422, bad
     gone = client.get("/api/results/none/affected", params={"start": "sdk:openai"})
     assert gone.status_code == 404
+
+
+def test_a_scan_returns_where_data_can_go(tmp_path: Path) -> None:
+    example = Path(__file__).parents[1] / "examples" / "data-flows"
+
+    def cloned(root: Path) -> TestClient:
+        @contextmanager
+        def clone(url: str, **_: object) -> Iterator[Path]:
+            yield root
+
+        app = create_app()
+        app.dependency_overrides[get_cloner] = lambda: clone
+        return TestClient(app)
+
+    body = {"repo_url": "https://github.com/acme/demo"}
+    flows = cloned(example).post("/api/scan", json=body).json()["data_flows"]
+    assert flows["status"] == "missing_control" and flows["counts"]["recorded"] == 3
+    (tmp_path / "aibom-data.yaml").write_text("schema_version: 9\n", encoding="utf-8")
+    broken = cloned(tmp_path).post("/api/scan", json=body)
+    assert broken.status_code == 200
+    assert "schema_version" in broken.json()["data_flows"]["error"]

@@ -10,6 +10,7 @@ import json
 import os
 import sys
 from collections.abc import Callable, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -62,6 +63,8 @@ from aibom.compliance.minimum_elements import (
 )
 from aibom.config import ConfigError, ScanConfig, load_config
 from aibom.coverage import format_ratio
+from aibom.data_flows import DataFlowReport, data_flows
+from aibom.data_manifest import DEFAULT_DATA_MANIFEST, load_data_manifest
 from aibom.demo import crossfile_drift_demo_paths, impact_demo_path
 from aibom.drift import DriftReport, compare_scan_results
 from aibom.export.cyclonedx import (
@@ -1225,6 +1228,100 @@ def _step_line(step: PathStep) -> str:
         f"  {places}{f' and {more} more' if more > 0 else ''}"
         + (f"  [assumed: {step.assumption}]" if step.assumption else "")
     )
+
+
+@app.command("data-flows")
+def data_flows_command(
+    target: Annotated[Path, typer.Argument(help="Repository or source directory.")],
+    manifest: Annotated[
+        str, typer.Option("--manifest", help="Data manifest, relative to the target.")
+    ] = DEFAULT_DATA_MANIFEST,
+    as_of: Annotated[
+        datetime | None,
+        typer.Option(formats=["%Y-%m-%d"], help="Judge approvals for this day (default: today)."),
+    ] = None,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write the result as JSON.")
+    ] = None,
+) -> None:
+    """Show where classified data can be sent, and which controls are confirmed.
+
+    The classification, approvals and records come from `aibom-data.yaml`
+    (docs/data-manifest.md). Without it, only the destinations are listed.
+    Offline; nothing is executed or contacted.
+    """
+    if not target.exists():
+        console.print(f"[red]error:[/red] no such file or directory: {escape(str(target))}")
+        raise typer.Exit(code=2)
+    root = target if target.is_dir() else target.parent
+    try:
+        stated = load_data_manifest(root, manifest)
+        if stated is None and manifest != DEFAULT_DATA_MANIFEST:
+            raise InputError(f"data manifest not found: {manifest}")
+    except (InputError, FileNotFoundError) as exc:
+        console.print(f"[red]error:[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=2) from None
+    scan = run_scan(target)
+    agents: AgentSecurityReport | str
+    try:
+        agents = analyze_agents(target, scan.inventory, display_target=target.name)
+    except (InputError, FileNotFoundError) as exc:
+        agents = str(exc)
+    report = data_flows(
+        scan, agents, stated, target, as_of=as_of.date() if as_of else None, display=manifest
+    )
+    _render_data_flows(report)
+    if output is not None:
+        _write_or_exit(output, report.model_dump_json(indent=2), "Data flows")
+
+
+_SENDING = {
+    "possible": "can be sent",
+    "assumed": "can be sent, if the stated assumptions hold",
+    "denied_by_policy": "denied by the supplied policy",
+    "not_found": "no path in the code",
+}
+
+
+def _render_data_flows(report: DataFlowReport) -> None:
+    def line(text: str, indent: int = 4) -> None:
+        console.print(f"{' ' * indent}[dim]{escape(text)}[/dim]", soft_wrap=True)
+
+    console.print(f"Data flows: [bold]{report.status.replace('_', ' ')}[/bold]")
+    for flow in report.flows:
+        console.print(
+            f"  [bold]{escape(flow.data)}[/bold] ({flow.classification}) -> "
+            f"[bold]{escape(flow.destination)}[/bold] by {escape(flow.agent or 'unknown')}",
+            soft_wrap=True,
+        )
+        seen = flow.observed
+        console.print(
+            f"    {_SENDING[flow.sending]}; "
+            + ("seen in a record" if seen.state == "recorded" else "no record supplied")
+            + (f", last {seen.last_seen}" if seen.last_seen else "")
+            + (f" ({seen.note})" if seen.note else "")
+        )
+        for step in flow.steps:
+            refs = ", ".join(dict.fromkeys(item.ref() for item in step.evidence[:3]))
+            line(f"{step.text}  {refs}"
+                 + (f"  [assumed: {step.assumption}]" if step.assumption else ""))
+        for control in flow.controls:
+            if control.required or control.state != "not_confirmed":
+                refs = ", ".join(dict.fromkeys(item.ref() for item in control.evidence[:3]))
+                line(f"{control.kind}: {control.state.replace('_', ' ')}"
+                     f"{'' if control.required else ' (not required)'}: {control.reason}  {refs}")
+    if not report.flows:
+        for place in report.destinations:
+            console.print(f"  {escape(place.id)} ({place.kind.replace('_', ' ')}): "
+                          f"{escape(', '.join(place.agents))}", soft_wrap=True)
+    if report.status == "not_classified":
+        line(f"No {DEFAULT_DATA_MANIFEST}: it is not known which data is sensitive.", 2)
+    if report.flows_left_out:
+        line(f"{report.flows_left_out} more flows are left out.", 2)
+    for point in report.not_known:
+        line(f"Not known: {point.subject}: {point.reason}", 2)
+    for text in report.incomplete:
+        line(f"Not read: {text}", 2)
 
 
 @app.command("mcp-diff")

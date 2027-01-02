@@ -185,6 +185,7 @@
         <button type="button" role="tab" class="result-tab" data-tab="deps" aria-selected="false">Dependencies <span class="tab-count" id="tabCountDeps"></span></button>
         <button type="button" role="tab" class="result-tab" data-tab="graph" aria-selected="false">AI usage map</button>
         <button type="button" role="tab" class="result-tab" data-tab="agent" aria-selected="false" id="agentTab">Agent paths</button>
+        <button type="button" role="tab" class="result-tab" data-tab="data" aria-selected="false" id="dataTab" hidden>Data flows</button>
         <button type="button" role="tab" class="result-tab" data-tab="inventory" aria-selected="false">Inventory <span class="tab-count" id="tabCountInventory"></span></button>
         <button type="button" role="tab" class="result-tab" data-tab="compliance" aria-selected="false">SBOM fields</button>
       </nav>
@@ -345,6 +346,21 @@
           <div class="card detail sec-detail" id="agentDetail"></div>
         </div>
         <div id="agentUnknowns" class="sec-unknowns"></div>
+      </section>
+
+      <section class="tab-panel" id="dataSection" data-panel="data" aria-labelledby="data-title" hidden>
+        <div class="section-head">
+          <div>
+            <h2 id="data-title">Data flows</h2>
+            <p class="section-description">Where classified data can be sent, and which controls
+              are confirmed. “Can be sent” means that the code has both ends, not that it was
+              sent; only a record that the project supplies can show that.</p>
+          </div>
+        </div>
+        <div id="dataStatus" class="notice" role="status"></div>
+        <div id="dataFlows"></div>
+        <div id="dataDestinations"></div>
+        <div id="dataNotes"></div>
       </section>
 
       <section class="tab-panel" id="inventorySection" data-panel="inventory" aria-labelledby="inventory-title" hidden>
