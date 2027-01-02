@@ -18,7 +18,10 @@ executed.
 Enter the URL of a public repository and, if needed, a branch, tag or commit.
 
 - **Repositories:** public ones on github.com, gitlab.com, bitbucket.org and
-  codeberg.org.
+  codeberg.org, as `https://host/owner/repository`. Not accepted: GitLab subgroups and
+  links to a file or folder.
+- **Limits:** the clone stops after 120 seconds, and checkouts over 300 MB or 60,000
+  files are rejected. Use `aibom scan PATH` on a local checkout for larger ones.
 - **Result:** five numbers, then the *AI usage map*. A red route is an attack path:
   untrusted input, the prompt it reaches, the bound tool, and the operation that the
   tool runs. Select a component for its file and line, its connections and its

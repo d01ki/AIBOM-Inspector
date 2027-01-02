@@ -570,3 +570,4 @@ a.src:hover code { text-decoration: underline; text-underline-offset: 3px; }
 .type-cell .dot-model { color: var(--model); } .type-cell .dot-agent { color: var(--agent); }
 .type-cell .dot-prompt { color: var(--prompt); } .type-cell .dot-mcp_server { color: var(--mcp); }
 .diff .omitted { color: var(--muted); font-style: italic; }
+#sourceChanges .caption { margin-top: 8px; }
