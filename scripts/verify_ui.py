@@ -620,9 +620,10 @@ def _kept_function_checks(page: Any, port: int) -> tuple[dict[str, Any], list[st
     page.locator("#loadExample").click()
     if not page.input_value("#repo").startswith("https://github.com/"):
         failures.append("kept: the example repository is not filled in")
-    page.locator(".page-footer a", has_text="Help").click()
-    if not page.locator("#help .help-grid").is_visible():
-        failures.append("kept: Help does not open")
+    for _ in range(2):  # the link also opens what the reader has closed
+        page.locator(".page-footer a", has_text="Help").click()
+        page.locator("#help .help-grid").wait_for(timeout=5_000)
+        page.locator("#help > summary").click()
     page.locator("#exploreDemo").click()
     page.wait_for_selector("#compareResult:not([hidden])", timeout=60_000)
     for panel in ("#otherChanges", "#compareDepGraph > svg"):

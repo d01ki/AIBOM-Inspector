@@ -3367,6 +3367,10 @@ function route() {
   }
 }
 window.addEventListener("hashchange", route);
+// Once at #help, its link changes no address, but it must still open Help again.
+document.querySelectorAll('a[href="#help"]').forEach(a => a.addEventListener("click", () => {
+  if (location.hash === "#help") route();
+}));
 route();
 
 document.addEventListener("click", (ev) => {
