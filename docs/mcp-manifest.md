@@ -34,6 +34,8 @@ The result of `mcp-diff -o` is the same object that `diff -o` stores under `mcp`
 Compare view shows it under "MCP servers" when a revision has `aibom-mcp.json` in its
 root.
 
+To keep a record up to date regularly, see [mcp-refresh.md](mcp-refresh.md).
+
 ## Format
 
 ```json

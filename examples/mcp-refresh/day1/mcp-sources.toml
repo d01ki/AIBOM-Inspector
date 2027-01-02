@@ -1,0 +1,15 @@
+schema_version = 1
+status = "complete"   # these sources together have every server in use
+
+[[sources]]
+file = "tickets.json"
+servers = ["tickets"]
+max_age_hours = 12
+
+[[sources]]
+file = "wiki.json"
+servers = ["wiki"]
+max_age_hours = 12
+
+[[audit_logs]]
+file = "calls.jsonl"

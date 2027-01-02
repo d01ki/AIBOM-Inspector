@@ -100,6 +100,11 @@ layer only inferred from the name never causes a split.
 nothing itself. It takes the policy of the organization and the `[policy]` of the repository
 as two separate inputs, so that the second can only add. See [policy.md](policy.md).
 
+## MCP refresh
+
+`mcp_refresh.py` turns approved exports of `tools/list` into numbered MCP manifests and compares
+them with `mcp_manifest.py`. It reads files only. See [mcp-refresh.md](mcp-refresh.md).
+
 ## BOM import
 
 `bom_import.py` reads a CycloneDX document into an inventory of its own, which stays apart from
