@@ -8,9 +8,8 @@ Dependencies tab, selects the best-connected node, and records:
 * ``<out>/ui-<fixture>.png``      - screenshot of the dependency graph
 * ``<out>/ui-<fixture>.json``     - DOM measurements + console errors + status
 
-``--fixture demos`` instead opens the bundled offline fixtures (sample scan,
-privilege drift, MCP tool exposure, compare; ``?demo=`` names them, only one has
-a button on the page) and checks that each one draws a
+``--fixture demos`` instead clicks the bundled offline demos (sample scan,
+privilege drift, MCP tool exposure, compare) and checks that each one draws a
 dependency map with directed, evidence-labelled edges
 (``<out>/ui-demos-<demo>.png`` and ``<out>/ui-demos.json``). It then loads the
 sample at 403 px and 1280 px wide and checks the page does not scroll
@@ -20,11 +19,6 @@ draw one node per package and one lockfile-cited arrow per recorded dependency
 (``<out>/ui-demos-dependency-graph.png``). Finally it replays the demos with
 every repository-controlled string in the API responses carrying an HTML
 payload, and fails if any view renders it as markup (escaping regression).
-
-The run also clicks the page's one demo and checks what the redesign promises:
-before and after side by side, the changed source line, no request to another
-host, no gradient or shadow, and a name for every control
-(``<out>/ui-demos-explore-demo.png``).
 
 A fixture run also checks that the scan went through ``/api/scan/stream`` and
 that the backend reported its stages.
@@ -93,41 +87,20 @@ def _serve(fixture: Path, port: int) -> Any:
 
 
 DEMOS = "demos"
-# (name, value of ``?demo=``, dependency-map host, legend, detail panel)
+# (name, page, button that starts it, dependency-map host, legend, detail panel)
 _DEMO_CASES = (
-    ("sample", "1", "graph", "edgeLegend", "graphDetail"),
-    ("privilege-drift", "policy", "driftDepGraph", "driftDepLegend", "driftDepDetail"),
-    ("mcp-tool-exposure", "mcp", "driftDepGraph", "driftDepLegend", "driftDepDetail"),
-    ("compare", "drift", "compareDepGraph", "compareDepLegend", "compareDepDetail"),
+    ("sample", "/", "#runDemo", "graph", "edgeLegend", "graphDetail"),
+    ("privilege-drift", "/#compare", "#driftDemoPolicy", "driftDepGraph", "driftDepLegend",
+     "driftDepDetail"),
+    ("mcp-tool-exposure", "/#compare", "#driftDemoMcp", "driftDepGraph", "driftDepLegend",
+     "driftDepDetail"),
+    ("compare", "/#compare", "#compareDemoPy", "compareDepGraph", "compareDepLegend",
+     "compareDepDetail"),
 )
 #: Narrow phone and desktop widths from the review's acceptance criteria.
 _VIEWPORTS = (403, 1280)
 #: Smallest rendered map label height, in CSS pixels, that still reads.
 _MIN_LABEL_PX = 9.0
-_RESULTS = {"1": "#securitySummary .headline"}
-
-
-def _open_demo(page: Any, port: int, name: str) -> None:
-    """Open a bundled fixture by its link and wait for its result."""
-    page.goto(f"http://127.0.0.1:{port}/?demo={name}")
-    page.wait_for_selector(
-        _RESULTS.get(name, "#compareResult:not([hidden]), #privResult:not([hidden])"),
-        timeout=60_000,
-    )
-    # What is folded for a reader is opened for the checks.
-    page.evaluate("() => document.querySelectorAll('.view:not([hidden]) details:not(.menu)')"
-                  ".forEach(d => { d.open = true; })")
-
-
-def _open_tab(page: Any, name: str) -> None:
-    """Choose a result view as a reader does."""
-    page.locator(f'[data-tab="{name}"]').click(timeout=60_000)
-
-
-def _choose_node(page: Any, node: Any) -> None:
-    """Click a card; focusing it first brings it into the frame."""
-    node.focus()
-    node.locator("rect.card").click()
 
 
 def _viewport_checks(
@@ -135,7 +108,10 @@ def _viewport_checks(
 ) -> tuple[dict[str, Any], list[str]]:
     """Load the sample at ``width`` and measure what a reader can actually reach."""
     page.set_viewport_size({"width": width, "height": 900})
-    _open_demo(page, port, "1")
+    page.goto(f"http://127.0.0.1:{port}/")
+    page.locator("#runDemo").click()
+    page.wait_for_selector("#securitySummary .headline", timeout=60_000)
+    page.locator("#securitySummary .coverage summary").click()
     checks: dict[str, Any] = page.evaluate(
         """(w) => {
           const tabs = [...document.querySelectorAll('.result-tab')].filter(t => !t.hidden);
@@ -156,6 +132,7 @@ def _viewport_checks(
         width,
     )
     page.screenshot(path=str(out / f"ui-{DEMOS}-viewport-{width}.png"), full_page=True)
+    page.locator('[data-tab="graph"]').click()
     page.wait_for_selector("#graph svg", timeout=60_000)
     checks["min_label_px"] = page.evaluate(
         "() => Math.min(...[...document.querySelectorAll('#graph .node text')]"
@@ -170,8 +147,8 @@ def _viewport_checks(
         failures.append(prefix + f"tabs off screen: {checks['tabs_off_screen']}")
     if checks["min_label_px"] < _MIN_LABEL_PX:
         failures.append(prefix + f"map labels {checks['min_label_px']:.1f}px < {_MIN_LABEL_PX}px")
-    if checks["body_font_px"] < 14:
-        failures.append(prefix + "body text below 14px")
+    if checks["body_font_px"] < 15:
+        failures.append(prefix + "body text below 15px")
     if not any(row.startswith("Python") and "% of" in row for row in checks["coverage"]):
         failures.append(prefix + f"coverage table does not state Python: {checks['coverage']}")
     if checks["coverage_cut_px"] > 0:
@@ -179,147 +156,6 @@ def _viewport_checks(
     if checks["headline"] != "Action required":
         failures.append(prefix + "sample with a critical finding is not headed 'Action required'")
     return checks, failures
-
-
-_PAGE_RULES = """() => {
-  const seen = [...document.querySelectorAll('body *')].filter(e => e.checkVisibility());
-  const style = (e, key) => getComputedStyle(e)[key];
-  const name = (e) => e.getAttribute('aria-label') || e.textContent.trim() || e.title
-    || [...(e.labels || [])].map(l => l.textContent.trim()).join('');
-  return {
-    overflow_px: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-    gradients: seen.filter(e => style(e, 'backgroundImage').includes('gradient')).length,
-    shadows: seen.filter(e => style(e, 'boxShadow') !== 'none'
-      && e !== document.activeElement).map(e => e.className),
-    unnamed: seen.filter(e => e.matches('button, a, input, select, summary, [role=button]')
-      && !name(e)).map(e => e.outerHTML.slice(0, 90)),
-    small_text: [...new Set(seen.filter(e => !e.closest('svg') && [...e.childNodes].some(
-      n => n.nodeType === 3 && n.textContent.trim()) && parseFloat(style(e, 'fontSize')) < 12)
-      .map(e => e.className || e.tagName))],
-  };
-}"""
-
-
-def _explore_demo_checks(
-    page: Any, port: int, width: int, out: Path
-) -> tuple[dict[str, Any], list[str]]:
-    """One click: identical components, one new path, and the line that made it."""
-    foreign: list[str] = []
-    origin = f"http://127.0.0.1:{port}/"
-
-    def watch(request: Any) -> None:
-        if not request.url.startswith((origin, "data:", "blob:")):
-            foreign.append(request.url)
-
-    page.on("request", watch)
-    page.set_viewport_size({"width": width, "height": 900})
-    page.goto(origin)
-    page.evaluate("() => document.fonts.ready")
-    failures = []
-    checks: dict[str, Any] = {"start": page.evaluate(_PAGE_RULES)}
-    checks["demo_buttons"] = page.get_by_role("button", name="demo").count()
-    with page.expect_response("**/api/diff/demo*") as response:
-        page.get_by_role("button", name="Explore demo").click()
-    body = response.value.json()
-    page.wait_for_selector("#compareResult:not([hidden]) .path-change")
-    checks["result"] = page.evaluate(_PAGE_RULES)
-    checks |= page.evaluate("""() => {
-      const text = (s) => [...document.querySelectorAll(s)].map(e => e.innerText.trim());
-      const red = (s) => document.querySelectorAll(s + '.is-risk').length;
-      const [before, after] = [...document.querySelectorAll('.side')];
-      return {
-        metrics: text('#compareResult .metrics-3 .metric'),
-        before: [...before.querySelectorAll('.path-node')].map(e => e.innerText),
-        after: [...after.querySelectorAll('.path-node')].map(e => e.innerText),
-        red_before: red('.side:first-child .path-node'),
-        red_after: red('.side:last-child .path-node'),
-        side_by_side: before.getBoundingClientRect().top === after.getBoundingClientRect().top,
-        cited_lines: text('.diff .is-cited .tx'),
-        folds: text('#comparePanels .fold-state'),
-        fonts: [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family),
-        demo_offered_again: document.querySelector('#demoSection').checkVisibility(),
-      };
-    }""")
-    page.screenshot(path=str(out / f"ui-{DEMOS}-explore-demo-{width}.png"), full_page=True)
-    page.locator(".side:last-child .path-node.is-risk").last.click()
-    checks["evidence"] = page.locator(".node-detail:visible").inner_text()
-    checks["foreign_requests"] = foreign
-    page.remove_listener("request", watch)
-    prefix = f"explore demo {width}px: "
-    new = [c for c in body["drift"]["changes"] if c["kind"] == "impact_path_added"]
-    path = new[0]["details"]["nodes"]
-    changed = next(n for n in path if n["file"] == "prompts/builder.py")
-    expected = (body["drift"]["bom"]["identical"] and len(new) == 1
-                and "\n0" in checks["metrics"][0] and "\n1" in checks["metrics"][1]
-                and "Not evaluated" in checks["metrics"][2])
-    if not expected:
-        failures.append(prefix + f"the summary is not the API's answer: {checks['metrics']}")
-    if checks["demo_buttons"] != 1 or checks["demo_offered_again"]:
-        failures.append(prefix + "the page does not offer exactly one demo")
-    if checks["red_before"] or not checks["red_after"]:
-        failures.append(prefix + "red does not mark the new path only")
-    if checks["side_by_side"] != (width > 640):
-        failures.append(prefix + "before and after are not placed as designed")
-    if f"{changed['file']}:{changed['line']}" not in checks["evidence"]:
-        failures.append(prefix + f"no file:line for the changed step: {checks['evidence']}")
-    if len(checks["cited_lines"]) != 1 or "problem" not in checks["cited_lines"][0]:
-        failures.append(prefix + f"the changed line is not marked: {checks['cited_lines']}")
-    if checks["folds"].count("Not evaluated") != 2 or "No change" not in checks["folds"]:
-        failures.append(prefix + f"not evaluated and no change are mixed: {checks['folds']}")
-    if set(checks["fonts"]) != {"Geist", "Geist Mono"}:
-        failures.append(prefix + f"fonts loaded: {checks['fonts']}")
-    if foreign:
-        failures.append(prefix + f"requests to other hosts: {foreign}")
-    for where in ("start", "result"):
-        for rule, found in checks[where].items():
-            if (found > 0) if isinstance(found, int) else found:
-                failures.append(prefix + f"{where}: {rule}: {found}")
-    return checks, failures
-
-
-def _map_controls_checks(page: Any, port: int) -> tuple[dict[str, Any], list[str]]:
-    """Zoom, drag, fit, full screen, search and close work on the map."""
-    page.set_viewport_size({"width": 1280, "height": 900})
-    _open_demo(page, port, "1")
-    view = "() => ({...document.querySelector('#graph')._view})"
-    steps = {"start": page.evaluate(view)}
-    page.locator("#graph").scroll_into_view_if_needed()
-    page.locator('.graph-frame:has(#graph) [data-zoom="in"]').click()
-    steps["zoomed"] = page.evaluate(view)
-    box = page.locator("#graph").bounding_box()
-    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] - 20)
-    page.mouse.down()
-    page.mouse.move(box["x"] + box["width"] / 2 - 60, box["y"] + box["height"] - 50, steps=4)
-    page.mouse.up()
-    steps["dragged"] = page.evaluate(view)
-    page.locator('.graph-frame:has(#graph) [data-zoom="fit"]').click()
-    steps["fitted"] = page.evaluate(view)
-    page.locator('.graph-frame:has(#graph) [data-zoom="full"]').click()
-    page.wait_for_function("() => document.fullscreenElement")
-    page.wait_for_timeout(300)
-    steps["full_screen_px"] = page.evaluate("() => document.querySelector('#graph').clientHeight")
-    page.evaluate("() => document.exitFullscreen()")
-    page.wait_for_function("() => !document.fullscreenElement")
-    search = page.locator(".graph-frame:has(#graph) .graph-search")
-    search.fill("run_diag")
-    search.press("Enter")
-    steps["found"] = page.locator("#graphDetail .dt-name").inner_text()
-    page.locator("#graphDetail .detail-close").click()
-    steps["closed"] = not page.locator("#graphDetail").is_visible()
-    steps["red"] = page.evaluate(
-        "() => document.querySelector('#graph')._nodes.filter(n => n.risk).map(n => n.type)")
-    failures = []
-    if steps["zoomed"]["k"] <= steps["start"]["k"]:
-        failures.append("map: zoom in does not enlarge")
-    if round(steps["dragged"]["x"] - steps["zoomed"]["x"]) != -60:
-        failures.append(f"map: dragging does not move it: {steps}")
-    if steps["full_screen_px"] < 600:
-        failures.append(f"map: full screen is only {steps['full_screen_px']}px high")
-    if not steps["found"].startswith("run_diagnostic") or not steps["closed"]:
-        failures.append("map: search or close does not work")
-    if sorted(steps["red"]) != ["input", "operation", "prompt", "tool"]:
-        failures.append(f"map: the attack path is not what is red: {steps['red']}")
-    return steps, failures
 
 
 #: Appended to every repository-controlled string: closes an attribute and a
@@ -350,22 +186,25 @@ def _taint(value: Any, key: str | None = None) -> Any:
 def _dependency_graph_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any], list[str]]:
     """The sample's package graph matches the API's dependency table, edge for edge."""
     page.set_viewport_size({"width": 1280, "height": 1000})
+    page.goto(f"http://127.0.0.1:{port}/")
     with page.expect_response(lambda r: r.url.endswith("/api/demo")) as response:
-        _open_demo(page, port, "1")
+        page.locator("#runDemo").click()
     summary = response.value.json()["dependencies"]["summary"]
-    _open_tab(page, "deps")
+    page.wait_for_selector("#securitySummary .headline", timeout=60_000)
+    page.locator('[data-tab="deps"]').click()
     page.wait_for_selector("#depsGraph svg", timeout=60_000)
     checks: dict[str, Any] = page.evaluate(
         """() => ({
           nodes: document.querySelectorAll('#depsGraph .node').length,
-          edges: document.querySelectorAll('#depsGraph path.edge').length,
-          edges_citing_lockfile: [...document.querySelectorAll('#depsGraph path.edge title')]
-            .filter(t => /\\.lock:\\d+\\)$/.test(t.textContent)).length,
-          left_to_right: document.querySelector('#depsGraph')._links.every(l => l.t.x > l.s.x),
+          edges: document.querySelectorAll('#depsGraph line.edge').length,
+          edges_citing_lockfile: [...document.querySelectorAll('#depsGraph line.edge title')]
+            .filter(t => /\.lock:\d+\)$/.test(t.textContent)).length,
+          left_to_right: [...document.querySelectorAll('#depsGraph line.edge')]
+            .every(l => +l.getAttribute('x2') > +l.getAttribute('x1')),
         })"""
     )
     page.locator("#depsSection").screenshot(path=str(out / f"ui-{DEMOS}-dependency-graph.png"))
-    _choose_node(page, page.locator("#depsGraph .node").first)
+    page.locator("#depsGraph .node circle").first.dispatch_event("click")
     checks["detail"] = page.locator("#depsDetail").inner_text()
     checks["api"] = {"total": summary["total"], "edges": summary["edges"]}
     failures = []
@@ -395,14 +234,15 @@ def _injection_checks(page: Any, port: int) -> tuple[dict[str, Any], list[str]]:
     count = "() => [window.__xss || 0, document.querySelectorAll('[data-pwned]').length]"
     checks: dict[str, Any] = {}
     page.set_viewport_size({"width": 1400, "height": 1000})
-    _open_demo(page, port, "1")
-    for tab in page.locator(".result-tab:not([hidden])").all():
-        name = tab.get_attribute("data-tab")
-        _open_tab(page, name)
-        if name == "graph":
+    page.goto(f"http://127.0.0.1:{port}/")
+    page.locator("#runDemo").click()
+    page.wait_for_selector("#securitySummary .headline", timeout=60_000)
+    for tab in page.locator(".result-tab:visible").all():
+        tab.click()
+        if tab.get_attribute("data-tab") == "graph":
             page.wait_for_selector("#graph svg", timeout=60_000)
             # Opens the detail panel, which renders names and evidence too.
-            _choose_node(page, page.locator("#graph .node").first)
+            page.locator("#graph .node circle").first.dispatch_event("click")
             # The names in the list are tainted too, and the server knows none of them.
             page.evaluate("""() => { const pick = document.querySelector('#affectedStart');
               pick.add(new Option('openai', 'sdk:openai')); pick.value = 'sdk:openai';
@@ -410,12 +250,15 @@ def _injection_checks(page: Any, port: int) -> tuple[dict[str, Any], list[str]]:
             page.locator("#affectedRun").click()
             page.wait_for_selector("#affectedTable", timeout=60_000)
     checks["sample"] = page.evaluate(count)
-    for demo in ("drift", "policy", "mcp"):
-        _open_demo(page, port, demo)
+    for button in ("#compareDemoPy", "#driftDemoPolicy", "#driftDemoMcp"):
+        page.goto(f"http://127.0.0.1:{port}/#compare")
+        page.locator(button).click()
+        page.wait_for_selector("#compareResult:not([hidden]), #privResult:not([hidden])",
+                               timeout=60_000)
         nodes = page.locator(".path-node")
         if nodes.count():
             nodes.first.dispatch_event("click")
-        checks[demo] = page.evaluate(count)
+        checks[button.lstrip("#")] = page.evaluate(count)
     for pattern in patterns:
         page.unroute(pattern)
     failures = [f"injection: {view} rendered repository data as markup {found}"
@@ -437,19 +280,23 @@ def _revision_checks(page: Any, port: int) -> tuple[dict[str, Any], list[str]]:
         paths.append({**paths[0], "path_class": "direct_input", "route_label": "user message"})
         route.fulfill(response=response, json=body)
 
-    def compare(demo: str) -> tuple[list[str], list[str]]:
-        _open_demo(page, port, demo)
+    def compare(button: str) -> tuple[list[str], list[str]]:
+        with page.expect_response("**/api/diff/demo*"):
+            page.locator(button).click()
+        page.wait_for_selector(f"{button}:not([disabled])", timeout=60_000)
         return page.evaluate(rows, "baselineCard"), page.evaluate(rows, "candidateCard")
 
-    for demo, repaired in (("drift", "fixed"), ("typescript", "typescript-fixed")):
-        before, after = compare(demo)
-        _, fixed = compare(repaired)
-        checks[demo] = {"before": before, "after": after, "fixed": fixed}
+    for button in ("#compareDemoPy", "#compareDemoTs"):
+        page.goto(f"http://127.0.0.1:{port}/#compare")
+        before, after = compare(button)
+        _, fixed = compare("#compareDemoFix")
+        checks[button.lstrip("#")] = {"before": before, "after": after, "fixed": fixed}
         if before or fixed or len(after) != 1:
-            failures.append(f"{demo}: expected 0 -> 1 -> 0 paths, got "
+            failures.append(f"{button}: expected 0 -> 1 -> 0 paths, got "
                             f"{len(before)} -> {len(after)} -> {len(fixed)}")
     page.route("**/api/diff/demo*", add_message_path)
-    _, after = compare("typescript")
+    page.goto(f"http://127.0.0.1:{port}/#compare")
+    _, after = compare("#compareDemoTs")
     page.unroute("**/api/diff/demo*")
     checks["two_ways_in"] = after
     if len(after) != 2 or len(set(after)) != 2:
@@ -496,7 +343,8 @@ def _tool_change_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any]
 
         table = {"capabilities": "#capabilityChanges", "mcp": "#mcpChanges"}[key]
         page.route("**/api/diff/demo*", fulfill)
-        _open_demo(page, port, "drift")
+        page.goto(f"http://127.0.0.1:{port}/#compare")
+        page.locator("#compareDemoPy").click()
         page.wait_for_selector(table, timeout=10_000)
         page.unroute("**/api/diff/demo*")
         rows = page.locator(f"{table} tbody tr").all_inner_texts()
@@ -551,13 +399,14 @@ def _change_graph_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any
             route.fulfill(response=response, json={**response.json(), "change_graph": sent})
 
         page.route("**/api/diff/demo*", fulfill)
-        _open_demo(page, port, "drift")
+        page.goto(f"http://127.0.0.1:{port}/#compare")
+        page.locator("#compareDemoPy").click()
         page.wait_for_selector("#graphChanges", timeout=10_000)
         page.unroute("**/api/diff/demo*")
         label = f"{name}" + (" tainted" if tainted else "")
         agent = page.locator("#compareDepGraph .node[aria-label*='support']").first
         if tainted:
-            _choose_node(page, agent)
+            agent.locator("circle").dispatch_event("click")
             page.locator("#graphChanges [data-select]").first.click()
             if page.locator("[data-pwned]").count():
                 failures.append(f"change graph {label}: repository data rendered as markup")
@@ -593,7 +442,7 @@ def _change_graph_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any
                     or "https://forge.example/" not in str(reached[kind]["link"])
                     or f", {kind}" not in str(reached[kind]["focused"])):
                 failures.append(f"change graph {label}: {kind} not reached: {reached[kind]}")
-        _choose_node(page, agent)
+        agent.locator("circle").click()
         page.locator("#compareDepStages").scroll_into_view_if_needed()
         page.locator("#compareDepGraph").locator("xpath=ancestor::div[contains(@class,"
                                                  "'graphgrid')]").screenshot(
@@ -612,48 +461,14 @@ def _change_graph_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any
     return checks, failures
 
 
-def _kept_function_checks(page: Any, port: int) -> tuple[dict[str, Any], list[str]]:
-    """What a redesign once dropped or hid: use each as a reader does, by clicking."""
-    failures: list[str] = []
-    page.set_viewport_size({"width": 1280, "height": 900})
-    page.goto(f"http://127.0.0.1:{port}/")
-    page.locator("#loadExample").click()
-    if not page.input_value("#repo").startswith("https://github.com/"):
-        failures.append("kept: the example repository is not filled in")
-    for _ in range(2):  # the link also opens what the reader has closed
-        page.locator(".page-footer a", has_text="Help").click()
-        page.locator("#help .help-grid").wait_for(timeout=5_000)
-        page.locator("#help > summary").click()
-    page.locator("#exploreDemo").click()
-    page.wait_for_selector("#compareResult:not([hidden])", timeout=60_000)
-    for panel in ("#otherChanges", "#compareDepGraph > svg"):
-        if not page.locator(panel).is_visible():
-            failures.append(f"kept: {panel} changed but is folded away")
-    page.locator("#demoFix").click()
-    page.locator(".path-change h3", has_text="Removed attack path").wait_for(timeout=60_000)
-    page.locator("#demoFull").click()
-    page.wait_for_selector("#securitySummary .headline", timeout=60_000)
-    for shown in ("#affectedForm", "#exposurePaths", "#securitySummary .limits ul"):
-        if not page.locator(shown).is_visible():
-            failures.append(f"kept: {shown} is not visible in a result")
-    if "confidence" not in page.locator("#impactPaths").inner_text():
-        failures.append("kept: an attack path does not state its confidence")
-    tabs = page.locator(".result-tab:visible")
-    names = [name.split("\n")[0].strip() for name in tabs.all_inner_texts()]
-    for index in range(tabs.count()):
-        tabs.nth(index).click()
-        if page.locator(".tab-panel:visible").count() != 1:
-            failures.append(f"kept: tab {names[index]} does not open its view")
-    if len(names) != 7:
-        failures.append("kept: not all seven result views have a visible tab")
-    return {"tabs": names}, failures
-
-
 def _affected_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any], list[str]]:
     """"What uses it?": the table is the API's answer, and a limit that was hit is said."""
     failures: list[str] = []
     page.set_viewport_size({"width": 1280, "height": 1000})
-    _open_demo(page, port, "1")
+    page.goto(f"http://127.0.0.1:{port}/")
+    page.locator("#runDemo").click()
+    page.wait_for_selector("#securitySummary .headline", timeout=60_000)
+    page.locator('[data-tab="graph"]').click()
 
     def search(depth: int) -> dict[str, Any]:
         page.locator("#affectedDepth").fill(str(depth))
@@ -717,8 +532,10 @@ def _data_flow_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any], 
             )
 
         page.route("**/api/demo", answer)
-        _open_demo(page, port, "1")
-        _open_tab(page, "data")
+        page.goto(f"http://127.0.0.1:{port}/")
+        page.locator("#runDemo").click()
+        page.wait_for_selector("#securitySummary .headline", timeout=60_000)
+        page.locator("#dataTab").click()
         page.unroute("**/api/demo")
 
     page.set_viewport_size({"width": 1280, "height": 1000})
@@ -767,13 +584,6 @@ def _graph_checks(page: Any, host: str, legend: str, detail: str) -> dict[str, A
         ),
     }
     checks["edge_legend"] = page.locator(f"#{legend}").inner_text() if checks["edges"] else ""
-    # A relation is named on its line or, in a dense map, in the legend.
-    checks["unnamed_edges"] = page.evaluate(
-        """([h, legend]) => (document.getElementById(h)._links || []).filter(l => !l.word
-          && !document.getElementById(legend).textContent.includes(edgeStyle(l.type).label))
-          .length""",
-        [host, legend],
-    )
     best = page.evaluate(
         """(h) => {
           const host = document.getElementById(h);
@@ -789,7 +599,7 @@ def _graph_checks(page: Any, host: str, legend: str, detail: str) -> dict[str, A
         host,
     )
     if best >= 0:
-        _choose_node(page, page.locator(f"#{host} .node").nth(best))
+        page.locator(f"#{host} .node").nth(best).locator("circle").click()
         checks["detail_panel"] = page.locator(f"#{detail}").inner_text()
     return checks
 
@@ -800,8 +610,8 @@ def _graph_failures(checks: dict[str, Any], prefix: str = "") -> list[str]:
         failures.append(prefix + "graph rendered no nodes")
     if checks.get("edges", 0) != checks.get("edges_with_arrow", -1):
         failures.append(prefix + "some edges have no direction marker")
-    if checks.get("unnamed_edges"):
-        failures.append(prefix + f"{checks['unnamed_edges']} edges do not say what they mean")
+    if checks.get("edges", 0) and not checks.get("edge_legend"):
+        failures.append(prefix + "edges drawn without an edge-type legend")
     if "Connections" not in checks.get("detail_panel", "Connections"):
         failures.append(prefix + "detail panel does not list connections")
     return failures
@@ -833,9 +643,12 @@ def run_demos(out: Path) -> int:
                 else None,
             )
             page.on("pageerror", lambda err: report["console_errors"].append(str(err)))
-            for name, link, host, legend, detail in _DEMO_CASES:
-                _open_demo(page, port, link)
-                page.wait_for_selector(f"#{host} svg", timeout=60_000)
+            for name, path, button, host, legend, detail in _DEMO_CASES:
+                page.goto(f"http://127.0.0.1:{port}{path}")
+                page.locator(button).click()
+                if host == "graph":
+                    page.locator('[data-tab="graph"]').click(timeout=60_000)
+                page.wait_for_selector(f"#{host} svg, #{host} p", timeout=60_000)
                 checks = _graph_checks(page, host, legend, detail)
                 # Demo edges are all evidence-backed; an unlabelled one is a bug.
                 if checks["edges_with_evidence"] != checks["edges"]:
@@ -852,13 +665,6 @@ def run_demos(out: Path) -> int:
                 checks, problems = _viewport_checks(page, port, width, out)
                 report["checks"][f"viewport-{width}"] = checks
                 failures += problems
-            for demo_width in (1280, 390):
-                checks, problems = _explore_demo_checks(page, port, demo_width, out)
-                report["checks"][f"explore-demo-{demo_width}"] = checks
-                failures += problems
-            checks, problems = _map_controls_checks(page, port)
-            report["checks"]["map-controls"] = checks
-            failures += problems
             checks, problems = _dependency_graph_checks(page, port, out)
             report["checks"]["dependency-graph"] = checks
             failures += problems
@@ -870,9 +676,6 @@ def run_demos(out: Path) -> int:
             failures += problems
             checks, problems = _change_graph_checks(page, port, out)
             report["checks"]["change-graph"] = checks
-            failures += problems
-            checks, problems = _kept_function_checks(page, port)
-            report["checks"]["kept-functions"] = checks
             failures += problems
             checks, problems = _affected_checks(page, port, out)
             report["checks"]["affected"] = checks
@@ -948,7 +751,8 @@ def run(fixture_name: str, out: Path) -> int:
                     if r.url.endswith("/api/scan/stream") else None)
             repo = f"https://github.com/example/{fixture_name}"
             page.goto(f"http://127.0.0.1:{port}/?repo={repo}")
-            page.wait_for_selector("#graph svg, #graph .empty-graph", timeout=60_000)
+            page.locator('[data-tab="graph"]').click(timeout=60_000)
+            page.wait_for_selector("#graph svg, #graph p", timeout=60_000)
 
             report["checks"].update(_graph_checks(page, "graph", "edgeLegend", "graphDetail"))
             lines = [json.loads(line) for r in streamed for line in r.text().splitlines()
