@@ -120,11 +120,8 @@ def _open_demo(page: Any, port: int, name: str) -> None:
 
 
 def _open_tab(page: Any, name: str) -> None:
-    """Choose a result view as a reader does, from the tabs or from the "More" menu."""
-    tab = page.locator(f'[data-tab="{name}"]')
-    if not tab.is_visible():
-        page.locator("#moreTabs > summary").click(timeout=60_000)
-    tab.click()
+    """Choose a result view as a reader does."""
+    page.locator(f'[data-tab="{name}"]').click(timeout=60_000)
 
 
 def _choose_node(page: Any, node: Any) -> None:
@@ -139,7 +136,6 @@ def _viewport_checks(
     """Load the sample at ``width`` and measure what a reader can actually reach."""
     page.set_viewport_size({"width": width, "height": 900})
     _open_demo(page, port, "1")
-    page.locator("#moreTabs > summary").click()
     checks: dict[str, Any] = page.evaluate(
         """(w) => {
           const tabs = [...document.querySelectorAll('.result-tab')].filter(t => !t.hidden);
@@ -159,7 +155,6 @@ def _viewport_checks(
         }""",
         width,
     )
-    page.keyboard.press("Escape")
     page.screenshot(path=str(out / f"ui-{DEMOS}-viewport-{width}.png"), full_page=True)
     page.wait_for_selector("#graph svg", timeout=60_000)
     checks["min_label_px"] = page.evaluate(
@@ -617,6 +612,42 @@ def _change_graph_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any
     return checks, failures
 
 
+def _kept_function_checks(page: Any, port: int) -> tuple[dict[str, Any], list[str]]:
+    """What a redesign once dropped or hid: use each as a reader does, by clicking."""
+    failures: list[str] = []
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.goto(f"http://127.0.0.1:{port}/")
+    page.locator("#loadExample").click()
+    if not page.input_value("#repo").startswith("https://github.com/"):
+        failures.append("kept: the example repository is not filled in")
+    page.locator(".page-footer a", has_text="Help").click()
+    if not page.locator("#help .help-grid").is_visible():
+        failures.append("kept: Help does not open")
+    page.locator("#exploreDemo").click()
+    page.wait_for_selector("#compareResult:not([hidden])", timeout=60_000)
+    for panel in ("#otherChanges", "#compareDepGraph > svg"):
+        if not page.locator(panel).is_visible():
+            failures.append(f"kept: {panel} changed but is folded away")
+    page.locator("#demoFix").click()
+    page.locator(".path-change h3", has_text="Removed attack path").wait_for(timeout=60_000)
+    page.locator("#demoFull").click()
+    page.wait_for_selector("#securitySummary .headline", timeout=60_000)
+    for shown in ("#affectedForm", "#exposurePaths", "#securitySummary .limits ul"):
+        if not page.locator(shown).is_visible():
+            failures.append(f"kept: {shown} is not visible in a result")
+    if "confidence" not in page.locator("#impactPaths").inner_text():
+        failures.append("kept: an attack path does not state its confidence")
+    tabs = page.locator(".result-tab:visible")
+    names = [name.split("\n")[0].strip() for name in tabs.all_inner_texts()]
+    for index in range(tabs.count()):
+        tabs.nth(index).click()
+        if page.locator(".tab-panel:visible").count() != 1:
+            failures.append(f"kept: tab {names[index]} does not open its view")
+    if len(names) != 7:
+        failures.append("kept: not all seven result views have a visible tab")
+    return {"tabs": names}, failures
+
+
 def _affected_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any], list[str]]:
     """"What uses it?": the table is the API's answer, and a limit that was hit is said."""
     failures: list[str] = []
@@ -838,6 +869,9 @@ def run_demos(out: Path) -> int:
             failures += problems
             checks, problems = _change_graph_checks(page, port, out)
             report["checks"]["change-graph"] = checks
+            failures += problems
+            checks, problems = _kept_function_checks(page, port)
+            report["checks"]["kept-functions"] = checks
             failures += problems
             checks, problems = _affected_checks(page, port, out)
             report["checks"]["affected"] = checks

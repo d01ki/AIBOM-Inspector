@@ -252,3 +252,16 @@ def test_the_reused_sample_result_is_labelled_with_its_real_time() -> None:
     script = (WEB / "app.js").read_text(encoding="utf-8")
     assert "sample analyzed ${stamp}" in script
     assert "result reused; the bundled" in script
+
+
+def test_a_redesign_keeps_what_the_page_could_do(page: str) -> None:
+    """Functions and facts that once left the page with a redesign, unnoticed."""
+    controls = ("loadExample", "exploreDemo", "demoFix", "demoFull", "help", "affectedForm",
+                "apiEndpoint", "download", "downloadCdx", "downloadSarif", "downloadInventory")
+    assert [name for name in controls if f'id="{name}"' not in page] == []
+    tabs = re.findall(r'role="tab" class="result-tab" data-tab="(\w+)"', page)
+    assert tabs == ["graph", "inventory", "findings", "deps", "agent", "data", "compliance"]
+    facts = ("manifests_parsed", "purl", "detectors", "controlled_parameters", "path.confidence",
+             "compared_types", "cross_file", "potential_consequence", "changed_boundary",
+             "change.kind", "copy-name", "not AWS effective authorization")
+    assert [name for name in facts if name not in page] == []

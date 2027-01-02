@@ -222,7 +222,9 @@ async function runAnalysis(button, busyLabel, spec) {
   }
 }
 
-// The bundled sample scan (?demo=1). It has no button: the page offers one demo.
+const EXAMPLE_REPOSITORY = "https://github.com/openai/openai-quickstart-python";
+
+// The bundled sample scan (?demo=1): the last step of the page's one demo.
 function runDemo() {
   showView("analyze");
   const info = { repo_url: "built-in://impact-demo", resolve: false, api: apiBase(), demo: true };
@@ -249,6 +251,10 @@ function statsLine(repo, st) {
   const parts = [];
   if (st.clone_ms != null) parts.push(`clone ${(st.clone_ms / 1000).toFixed(1)}s`);
   if (st.duration_ms != null) parts.push(`scan ${(st.duration_ms / 1000).toFixed(1)}s`);
+  const read = st.manifests_parsed || [];
+  if (read.length) {
+    msg += ` · manifests: ${read.slice(0, 4).join(", ")}${read.length > 4 ? ` +${read.length - 4}` : ""}`;
+  }
   if (parts.length) msg += ` · ${parts.join(" + ")}`;
   return msg;
 }
@@ -601,7 +607,7 @@ function renderDependencies(dep) {
     return `<tr id="dep-${i}" data-row="true" data-scope="${esc(p.scope)}" data-ai="${p.ai}" `
       + `data-findings="${p.finding_count ? "yes" : "no"}" data-relations="${esc(p.relations)}">`
       + `<td><strong>${esc(p.name)}</strong>${p.ai ? ' <span class="tag">AI</span>' : ""}${ctx}`
-      + `<br><span class="muted">${esc(p.ecosystem || "")}</span></td>`
+      + `<br><span class="muted">${esc(p.ecosystem || "")}${p.purl ? " · " + esc(p.purl) : ""}</span></td>`
       + `<td>${version}</td><td>${esc(p.scope)}</td><td>${deps}</td><td>${req}</td>`
       + `<td>${where || "—"}</td><td>${findings}</td></tr>`;
   }).join("") : `<tr><td colspan="7" class="empty">No dependency manifest or lockfile was found.</td></tr>`;
@@ -1541,10 +1547,14 @@ function renderImpactPaths(paths) {
     const route = `${path.source_kind} \u2192 ${path.route_label || "privileged instructions"} \u2192 ${models} \u2192 ${tools}`;
     const where = [...new Map((path.source_evidence || []).map(ev => [evLoc(ev), ev])).values()]
       .slice(0, 4).map(srcLink).join(" ");
+    const operations = (path.capabilities || []).map(item =>
+      `${item.operation}(${(item.controlled_parameters || []).join(", ")})`).join(", ");
     return `<article class="impact-path"><header>${sevTag(path.severity)}`
       + `${path.evidence_level ? evidenceTag(path.evidence_level) : ""}`
       + `<span class="impact-route">${esc(route)}</span></header>`
-      + `<p class="caption">Could ${esc(consequences)}. ${where}</p></article>`;
+      + `<p class="caption">Could ${esc(consequences)}. ${where}</p>`
+      + `<p class="caption">Input controls <code>${esc(operations)}</code> \u00b7 confidence `
+      + `${Number(path.confidence || 0).toFixed(2)}</p></article>`;
   }).join("");
 }
 
@@ -1877,7 +1887,8 @@ function detailShow(node, links, ctx) {
   const paths = ctx.exposure.filter(path =>
     path.prompt_id === node.id || (path.model_ids || []).includes(node.id));
   let html = `<span class="dt-type">${esc(TYPE_LABEL[node.type] || node.type)}</span>`
-    + `<h3 class="dt-name">${esc(node.label)}</h3>`;
+    + `<h3 class="dt-name">${esc(node.label)}</h3>`
+    + `<button type="button" class="ghost small copy-name">Copy name</button>`;
   if (node.provider && node.type !== "prompt") html += `<div class="muted">Provider: ${esc(node.provider)}</div>`;
   if (node.version) html += `<div class="muted">Version: <code>${esc(node.version)}</code></div>`;
   if (node.scope) {
@@ -1920,6 +1931,10 @@ function detailShow(node, links, ctx) {
   }
   openDetail(ctx, html);
   const host = $(ctx.detail);
+  host.querySelector(".copy-name").addEventListener("click", (ev) => {
+    const done = () => { ev.target.textContent = "Copied"; };
+    if (navigator.clipboard) navigator.clipboard.writeText(node.label).then(done, () => {});
+  });
   const open = host.querySelector(".open-findings");
   if (open) open.addEventListener("click", () => showFindingsFor(node.label));
 }
@@ -1985,6 +2000,18 @@ function filterInventory() {
 $("scan").addEventListener("click", scan);
 $("showPackages").addEventListener("change", renderUsageMap);
 $("exploreDemo").addEventListener("click", () => exploreDemo());
+$("demoFix").addEventListener("click", () => exploreDemo("python", "fixed"));
+$("demoFull").addEventListener("click", () => {
+  history.pushState(null, "", "#analyze");
+  runDemo();
+});
+$("loadExample").addEventListener("click", () => {
+  $("repo").value = EXAMPLE_REPOSITORY;
+  $("repoRef").value = "";
+  $("repo").removeAttribute("aria-invalid");
+  setStatus("Example added. Press Analyze to start.", false);
+  $("scan").focus();
+});
 $("saveApiEndpoint").addEventListener("click", saveApiEndpoint);
 $("apiEndpoint").addEventListener("keydown", (e) => {
   if (e.key === "Enter") saveApiEndpoint();
@@ -2089,6 +2116,8 @@ function renderCompare(body, demo) {
   const side = (target) => (demo ? revisionLabel(target) : String(target || "").split("@").pop());
   $("compareRevisions").textContent = `${side(drift.baseline_target)} → ${side(drift.candidate_target)}`;
   renderVerdicts(drift, body);
+  $("demoNext").hidden = !demo;
+  $("demoFix").hidden = demo === "fixed";
   renderRevision($("baselineCard"), "Baseline", body.baseline, body.baseline_paths);
   renderRevision($("candidateCard"), "Candidate", body.candidate, body.candidate_paths);
   renderChangeGraph(body.change_graph, (body.candidate || {}).graph);
@@ -2109,7 +2138,8 @@ function renderCompare(body, demo) {
   const priv = body.agent_privileges;
   const permissions = priv && priv.status === "evaluated" ? priv.report.changes || [] : [];
   $("comparePrivileges").innerHTML = priv && priv.status === "evaluated"
-    ? privilegeChangesHtml(permissions, {})
+    ? privilegeChangesHtml(permissions, {}) + `<p class="caption">Judged against the supplied `
+      + `identity policies only, not AWS effective authorization.</p>`
     : `<p class="caption">${esc((priv && priv.reason) || NO_IDENTITY)}</p>`;
   setFold("foldPrivileges", ...(!priv || priv.status === "not_evaluated" ? ["Not evaluated"]
     : priv.status === "failed" ? ["Analysis failed"]
@@ -2119,12 +2149,12 @@ function renderCompare(body, demo) {
       || (change.before_evidence && change.before_evidence[0]);
     return `<tr><td>${sevTag(change.severity)}</td>`
       + `<td><strong>${esc(change.title)}</strong><br>${esc(change.description)}`
-      + `<br><code class="muted">${esc(change.kind)}</code></td>`
+      + `</td><td><code>${esc(change.kind)}</code></td>`
       + `<td><code>${esc(evLoc(evidence))}</code>${change.evidence_level
         ? "<br>" + evidenceTag(change.evidence_level) : ""}</td></tr>`;
   });
   $("otherChanges").querySelector("tbody").innerHTML = rows.length ? rows.join("")
-    : `<tr><td colspan="3" class="empty">No other change.</td></tr>`;
+    : `<tr><td colspan="4" class="empty">No other change.</td></tr>`;
   setFold("foldOther", rows.length ? plural(rows.length, "change") : "No change", rows.length);
   const graph = body.change_graph;
   setFold("foldMap", ...(!graph ? ["Candidate only"]
@@ -2133,13 +2163,13 @@ function renderCompare(body, demo) {
         || "No change found"]));
 }
 
-// The closed header of a panel already says what is inside. "Not evaluated",
+// The header of a panel already says what is inside. "Not evaluated",
 // "No change" and "No change found" are three different answers.
 function setFold(id, state, isNew) {
   const label = $(id).querySelector(".fold-state");
   label.textContent = state;
   label.classList.toggle("is-new", Boolean(isNew));
-  $(id).open = false;
+  $(id).open = Boolean(isNew); // what changed is shown, the rest stays one line
 }
 function reportState(report) {
   if (!report || report.status === "not_evaluated") return ["Not evaluated"];
@@ -2201,9 +2231,10 @@ function toolChangesHtml(report, view) {
 
 function renderVerdicts(drift, body) {
   const bom = drift.bom;
+  const types = bom ? (bom.compared_types || []).join(", ") : "";
   if (bom && bom.identical) {
     setMetric("bomVerdict", "Component changes", 0,
-      `Compared components identical (${bom.candidate_components})`);
+      `Compared components identical (${bom.candidate_components}): ${types}`);
   } else if (bom) {
     const delta = [...bom.added.map(x => "+" + x), ...bom.removed.map(x => "−" + x),
       ...bom.changed.map(x => "~" + x)];
@@ -2394,9 +2425,16 @@ function pathChangeHtml(change, body) {
     + `<code>${esc(placeOf(node))}</code></li>`).join("");
   const facts = [["Severity", sevTag(change.severity)],
     ["Evidence", evidenceTag(change.evidence_level)]];
+  if (view.cross_file) facts.push(["Scope", "Cross-file"]);
+  // Said once: most descriptions already name the consequence, and a removed path has none.
+  const consequence = gone || change.description.includes(view.potential_consequence)
+    ? "" : view.potential_consequence;
+  const meaning = [["Boundary", view.changed_boundary], ["Could", consequence]]
+    .filter(([, text]) => text).map(([name, text]) => `<strong>${name}</strong> ${esc(text)}`).join(" \u00b7 ");
   return `<article class="path-change"><header><h3>${esc(PATH_TITLE[change.kind] || change.title)}</h3>`
     + `<dl class="path-facts">${facts.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>`
     + `</header><p>${esc(change.description)}</p>`
+    + (meaning ? `<p class="caption">${meaning}</p>` : "")
     + `<div class="before-after"><section class="side" aria-label="Before"><h4>Before</h4>`
     + `${flowHtml(left, "Before", change, view, false, before ? removed : new Set())}</section>`
     + `<section class="side" aria-label="After"><h4>After</h4>`
@@ -2404,7 +2442,6 @@ function pathChangeHtml(change, body) {
     + `<div class="node-detail" hidden></div>`
     + `<details class="disclosure"><summary>${icon("chevron")}All ${(view.nodes || []).length} steps and limits</summary>`
     + `<ol class="steps">${steps}</ol>`
-    + (view.changed_boundary ? `<p class="caption">Boundary: ${esc(view.changed_boundary)}</p>` : "")
     + (view.limitations || []).map(item => `<p class="caption">${esc(item)}</p>`).join("")
     + `</details></article>`;
 }
@@ -2549,18 +2586,11 @@ function usageCell(e, reach) {
 }
 
 function selectTab(name) {
-  let more = null;
   document.querySelectorAll(".result-tab").forEach(tab => {
     const on = tab.dataset.tab === name;
     tab.setAttribute("aria-selected", String(on));
-    if (tab.getAttribute("role") === "tab") tab.tabIndex = on ? 0 : -1;
-    else if (on) more = tab;
+    tab.tabIndex = on ? 0 : -1;
   });
-  // A view from the menu gives the menu its name while it is open.
-  if (more) $("tab-graph").tabIndex = 0;
-  $("moreTabs").classList.toggle("is-current", Boolean(more));
-  $("moreTabsLabel").textContent = more ? more.textContent : "More";
-  $("moreTabs").open = false;
   document.querySelectorAll(".tab-panel").forEach(panel => {
     panel.hidden = panel.dataset.panel !== name;
   });
@@ -2570,7 +2600,7 @@ document.querySelectorAll(".result-tab").forEach(tab => {
   tab.addEventListener("click", () => selectTab(tab.dataset.tab));
 });
 document.querySelector(".tablist").addEventListener("keydown", (ev) => {
-  const tabs = [...document.querySelectorAll(".tablist .result-tab")];
+  const tabs = [...document.querySelectorAll(".tablist .result-tab:not([hidden])")];
   const step = { ArrowRight: 1, ArrowLeft: -1 }[ev.key];
   if (!step) return;
   ev.preventDefault();
@@ -3174,8 +3204,10 @@ function renderSummary(d) {
     + metricBox("Findings", (d.findings || []).length, sevNote || "none from the applied rules",
       h.status === "action_required")
     + `</div>`
-    + `<details class="limits more"><summary>${icon("chevron")}Limits and coverage (${limits.length})</summary>`
-    + `<ul>${limits.map(n => `<li>${esc(n)}</li>`).join("")}${contextLine}</ul>`
+    + (limits.length || contextLine ? `<details class="limits more"${limits.length ? " open" : ""}>`
+      + `<summary>${icon("chevron")}Analysis limits (${limits.length})</summary>`
+      + `<ul>${limits.map(n => `<li>${esc(n)}</li>`).join("")}${contextLine}</ul></details>` : "")
+    + `<details class="limits more"><summary>${icon("chevron")}Coverage by language</summary>`
     + coverageTable(coverage) + `</details>`;
   $("securitySummary").querySelectorAll("[data-context]").forEach(btn => {
     btn.addEventListener("click", () => {
@@ -3269,6 +3301,7 @@ function renderDrift(body) {
   const components = Object.entries(counts).filter(([k, n]) => n && k !== "prompt")
     .map(([k, n]) => `${n} ${k}`).join(", ");
   $("compareResult").hidden = true;
+  $("demoNext").hidden = true;
   $("privResult").hidden = false;
   setMetric("driftBomVerdict", "Component changes",
     introduced.bom_components_unchanged ? 0 : introduced.bom_differences.length,
@@ -3328,6 +3361,10 @@ function route() {
   if (hash === "workspace") return; // the skip link, in either view
   showView(hash === "compare" ? "compare" : "analyze");
   window.scrollTo(0, 0);
+  if (hash === "help") {
+    $("help").open = true;
+    $("help").scrollIntoView({ block: "start" });
+  }
 }
 window.addEventListener("hashchange", route);
 route();

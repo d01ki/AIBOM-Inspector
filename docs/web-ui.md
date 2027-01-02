@@ -13,6 +13,12 @@ runs a shell command. The comparison runs on your server when you click; it need
 no network, no API key and no language model, and the bundled code is never
 executed.
 
+Two buttons below the result continue the demo: *See the fix* compares the risky
+revision with a fixed one, and *Open a full analysis* scans the bundled sample
+application, with every result view. More recorded cases open by address:
+`/?demo=typescript`, `/?demo=typescript-fixed`, `/?demo=policy` (an identity policy
+grows) and `/?demo=mcp` (an MCP tool filter is removed).
+
 ## Analyze
 
 Enter the URL of a public repository and, if needed, a branch, tag or commit.
@@ -28,7 +34,10 @@ Enter the URL of a public repository and, if needed, a branch, tag or commit.
   findings. Drag the background to move, Ctrl + wheel or the buttons to zoom.
 - **Supporting packages** are hidden on the map until you switch them on. All of them
   are in *Inventory* and *Dependencies*.
-- **More** holds *Agent paths*, *Data flows* and *SBOM fields*.
+- **Tabs:** usage map, inventory, findings, dependencies, agent paths, data flows and
+  SBOM fields. *Agent paths* and *Data flows* appear when the analysis has them.
+- **What uses a component?** below the map walks it backwards: choose a model, an MCP
+  server, an SDK or a dataset to see the agents, prompts, tools and files that use it.
 - **Export** gives an HTML report, CycloneDX, SARIF and the inventory as JSON.
 
 ## Security drift

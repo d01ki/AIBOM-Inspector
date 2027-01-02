@@ -35,20 +35,27 @@ source was never shown.
   (SIL OFL 1.1); icons are Lucide (ISC), inlined as one sprite. No CDN.
 - **Contrast.** Amber and green fail 4.5:1 as text on white, so they are only
   used for marks next to dark words. A state is never told by color alone.
-- **Analyze** opens on the usage map. The four main tabs are AI usage map,
-  Inventory, Findings and Dependencies; the specialist views are under *More*.
+- **Analyze** opens on the usage map. Inventory, Findings and Dependencies follow, then
+  the specialist views. All tabs are visible; none is behind a menu.
 - **The map** draws what the analyzer already returns as attack paths: the
   untrusted input and the operation are nodes with their own `file:line`, and
   only that route is red. Ordinary packages are hidden behind a switch that
   states how many there are.
 - **Security drift** leads with three results, then the path as *Before* and
-  *After* side by side, then the changed source. Everything else is in panels
-  whose closed header already says *No change*, *Not evaluated* or a number.
+  *After* side by side, then the changed source. Everything else is in panels: open
+  when something changed, otherwise one line that says *No change* or *Not evaluated*.
 - **One demo**: the cross-file Python fixture pair
   (`tests/fixtures/xfile-py-*`). The inventory is identical, one file changes,
   and untrusted input reaches a privileged prompt whose agent can run a shell
-  command. The other fixtures stay as test assets and are reachable with
-  `?demo=` (see [feature-map/web-ui.md](feature-map/web-ui.md)).
+  command. Its result leads on to the fixed revision and to a full sample
+  analysis. The other fixtures are reachable with `?demo=` (see [web-ui.md](web-ui.md)).
+- **No function leaves the page.** The first version of this redesign was reverted,
+  because controls and facts had disappeared with the text around them. The old and new
+  page were then compared by data field, control, link and text, and what was missing
+  came back: the example repository, Help, the fixed revision, the sample analysis,
+  *Copy name*, confidence, controlled parameters, compared types, cross-file, change
+  kind, manifests read and package URLs. `tests/test_web_ui.py` and the browser check
+  `kept-functions` guard them.
 - **API addition:** `source_changes` in `/api/diff` and `/api/diff/demo`: the
   changed lines of the files a drift result cites, redacted and bounded
   (`src/aibom/source_changes.py`), without prompt text. It is shown, never analyzed.
@@ -64,9 +71,10 @@ source was never shown.
 | P4 | one offline demo, less text | done |
 | P5 | tests, browser checks, Docker, offline, accessibility, docs | done |
 
-Visible words on the page at 1280 px, before and after: Analyze 369 → 71, Security
-drift 252 → 62, demo result 652 → 250, usage map 720 → 178, findings 708 → 249,
-dependencies 667 → 138. The technical text moved to [web-ui.md](web-ui.md).
+Visible words on the page at 1280 px, before and after: Analyze 369 → 82, Security
+drift 252 → 64, demo result 652 → 370, usage map 720 → 298, findings 708 → 303,
+dependencies 667 → 231. The demo result is the one screen above half: the panels with
+a change stay open. The technical text moved to [web-ui.md](web-ui.md).
 
 The store's dashboard loads the same two font files from its own server. Its content
 policy allows that with `font-src 'self'` and still allows no other host.

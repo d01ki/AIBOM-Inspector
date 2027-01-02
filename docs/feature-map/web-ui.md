@@ -19,9 +19,9 @@ after the visitor chooses *Use this backend*; nothing starts automatically
 until then. A backend other than the page's own origin is always named
 under the scan form.
 
-The page has one demo, *Explore demo* (`?demo=drift`). The other bundled fixtures have
-no button, they are test assets: `?demo=1` (sample scan), `typescript`, `fixed`,
-`typescript-fixed`, `policy` and `mcp`.
+The page has one demo, *Explore demo* (`?demo=drift`). Its result
+continues, by button, to the fixed revision and the sample scan. By address:
+`?demo=1` (sample scan), `typescript`, `fixed`, `typescript-fixed`, `policy` and `mcp`.
 
 ## Source
 

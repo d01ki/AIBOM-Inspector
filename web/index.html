@@ -80,8 +80,18 @@
         </div>
         <button id="scan" type="button">Analyze</button>
       </div>
+      <p class="caption form-hint">No URL at hand?
+        <button class="link" type="button" id="loadExample">Use an example repository</button></p>
       <p class="backend-note" id="backendNote" hidden></p>
 
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+      <div class="progress" id="progress" hidden>
+        <span class="spinner" aria-hidden="true"></span>
+        <span id="progressStage">Starting…</span>
+        <span class="muted" id="progressElapsed">0 s</span>
+        <button type="button" class="ghost small" id="cancelScan">Cancel</button>
+      </div>
+      <ol class="progress-steps" id="progressSteps" aria-label="Analysis steps" hidden></ol>
       <details class="disclosure" id="advancedInfo">
         <summary><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>Advanced options</summary>
         <div class="disclosure-body">
@@ -97,15 +107,52 @@
           <p class="caption" id="apiLine"></p>
         </div>
       </details>
-
-      <p id="status" class="status" role="status" aria-live="polite"></p>
-      <div class="progress" id="progress" hidden>
-        <span class="spinner" aria-hidden="true"></span>
-        <span id="progressStage">Starting…</span>
-        <span class="muted" id="progressElapsed">0 s</span>
-        <button type="button" class="ghost small" id="cancelScan">Cancel</button>
-      </div>
-      <ol class="progress-steps" id="progressSteps" aria-label="Analysis steps" hidden></ol>
+      <details class="disclosure" id="help">
+        <summary><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>Help</summary>
+        <div class="help-grid">
+          <section>
+            <h3>Repositories</h3>
+            <ul>
+              <li>Public ones on github.com, gitlab.com, bitbucket.org and codeberg.org, as
+                <code>https://host/owner/repository</code>.</li>
+              <li>Not accepted: private repositories, GitLab subgroups, and links to a file or
+                folder.</li>
+              <li>The clone stops after 120 seconds; over 300 MB or 60,000 files is rejected.</li>
+            </ul>
+          </section>
+          <section>
+            <h3>What is analyzed</h3>
+            <ul>
+              <li>Manifests and lockfiles; models, prompts, tools, agents and MCP servers in Python
+                and JavaScript/TypeScript.</li>
+              <li>Agent permissions need an <code>aibom-identity.yaml</code>.</li>
+              <li>Not analyzed: values chosen at run time and files over 2 MB.
+                <a href="https://github.com/d01ki/AIBOM-Inspector/blob/main/docs/detection-methodology.md"
+                   target="_blank" rel="noopener noreferrer">Methodology</a></li>
+            </ul>
+          </section>
+          <section>
+            <h3>Where data goes</h3>
+            <ul>
+              <li>The clone is deleted after the analysis; results are not stored.</li>
+              <li>Package names and versions go to
+                <a href="https://osv.dev" target="_blank" rel="noopener noreferrer">OSV.dev</a>,
+                model and dataset IDs to huggingface.co.</li>
+              <li>A failed lookup is listed under <em>Analysis limits</em>, never shown as “no
+                vulnerabilities”.</li>
+            </ul>
+          </section>
+          <section>
+            <h3>Command line</h3>
+            <ul>
+              <li><code>aibom scan PATH</code> reads a local checkout; private code stays on your
+                machine.</li>
+              <li><code>aibom diff BASE HEAD --fail-on high</code> fails CI on a new risky path; add
+                <code>--agent-privileges</code> to compare permissions.</li>
+            </ul>
+          </section>
+        </div>
+      </details>
     </section>
 
     <section class="results-area" id="resultsArea" aria-labelledby="results-title" hidden>
@@ -137,15 +184,10 @@
           <button type="button" role="tab" class="result-tab" data-tab="inventory" id="tab-inventory" aria-controls="inventorySection" aria-selected="false">Inventory <span class="tab-count" id="tabCountInventory"></span></button>
           <button type="button" role="tab" class="result-tab" data-tab="findings" id="tab-findings" aria-controls="findingsSection" aria-selected="false">Findings <span class="tab-count" id="tabCountFindings"></span></button>
           <button type="button" role="tab" class="result-tab" data-tab="deps" id="tab-deps" aria-controls="depsSection" aria-selected="false">Dependencies <span class="tab-count" id="tabCountDeps"></span></button>
+          <button type="button" role="tab" class="result-tab" data-tab="agent" id="agentTab" aria-controls="agentSection" aria-selected="false">Agent paths</button>
+          <button type="button" role="tab" class="result-tab" data-tab="data" id="dataTab" aria-controls="dataSection" aria-selected="false" hidden>Data flows</button>
+          <button type="button" role="tab" class="result-tab" data-tab="compliance" id="tab-compliance" aria-controls="elementsSection" aria-selected="false">SBOM fields</button>
         </div>
-        <details class="menu" id="moreTabs">
-          <summary><span id="moreTabsLabel">More</span><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
-          <div class="menu-list">
-            <button type="button" class="result-tab" data-tab="agent" aria-selected="false" id="agentTab">Agent paths</button>
-            <button type="button" class="result-tab" data-tab="data" aria-selected="false" id="dataTab" hidden>Data flows</button>
-            <button type="button" class="result-tab" data-tab="compliance" aria-selected="false">SBOM fields</button>
-          </div>
-        </details>
       </div>
 
       <section class="tab-panel" id="graphSection" data-panel="graph" role="tabpanel" aria-labelledby="tab-graph">
@@ -164,12 +206,14 @@
         </div>
         <p class="caption" id="graphLead"></p>
         <div id="impactPaths" class="path-list" hidden></div>
-        <details class="disclosure" id="exposureInfo" hidden>
+        <details class="disclosure" id="exposureInfo" open hidden>
           <summary><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg><span id="exposureTitle">Input paths</span></summary>
           <div id="exposurePaths" class="path-list"></div>
         </details>
-        <details class="disclosure" id="affectedSection" hidden>
-          <summary id="affected-title"><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>What uses a component?</summary>
+        <section id="affectedSection" hidden>
+          <h3 class="subhead" id="affected-title">What uses a component?</h3>
+          <p class="caption">The agents, prompts, tools and files that depend on a model, an MCP
+            server, an SDK or a dataset.</p>
           <form id="affectedForm" class="affected-form" aria-labelledby="affected-title">
             <label>Component <select id="affectedStart"></select></label>
             <label id="affectedVersionField">Version <select id="affectedVersion"></select></label>
@@ -179,7 +223,7 @@
           </form>
           <div id="affectedStatus" role="status"></div>
           <div id="affectedResult"></div>
-        </details>
+        </section>
       </section>
 
       <section class="tab-panel" id="inventorySection" data-panel="inventory" role="tabpanel" aria-labelledby="tab-inventory" hidden>
@@ -286,7 +330,7 @@
         </table></div>
       </section>
 
-      <section class="tab-panel" id="agentSection" data-panel="agent" aria-label="Agent paths" hidden>
+      <section class="tab-panel" id="agentSection" data-panel="agent" role="tabpanel" aria-labelledby="agentTab" hidden>
         <div id="agentStatus" class="notice"></div>
         <div id="attackPaths" class="attack-paths"></div>
         <div class="sec-graph-grid" id="agentGraphGrid">
@@ -307,7 +351,7 @@
         <div id="agentUnknowns" class="sec-unknowns"></div>
       </section>
 
-      <section class="tab-panel" id="dataSection" data-panel="data" aria-label="Data flows" hidden>
+      <section class="tab-panel" id="dataSection" data-panel="data" role="tabpanel" aria-labelledby="dataTab" hidden>
         <div id="dataStatus" class="notice" role="status"></div>
         <div id="dataFlows"></div>
         <div id="dataDestinations"></div>
@@ -315,7 +359,7 @@
         <p class="caption">“Can be sent” means the code has both ends, not that data was sent.</p>
       </section>
 
-      <section class="tab-panel" id="elementsSection" data-panel="compliance" aria-label="SBOM fields" hidden>
+      <section class="tab-panel" id="elementsSection" data-panel="compliance" role="tabpanel" aria-labelledby="tab-compliance" hidden>
         <p class="caption">How completely the generated CycloneDX file fills the CISA 2026 SBOM
           minimum elements. A machine check, not a certification.</p>
         <div class="metrics metrics-4" id="elementsSummary"></div>
@@ -389,7 +433,7 @@
           <details class="fold" id="foldOther">
             <summary><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>Other changes <span class="fold-state"></span></summary>
             <div class="tablewrap"><table id="otherChanges">
-              <thead><tr><th>Severity</th><th>Change</th><th>Evidence</th></tr></thead>
+              <thead><tr><th>Severity</th><th>Change</th><th>Kind</th><th>Evidence</th></tr></thead>
               <tbody></tbody>
             </table></div>
           </details>
@@ -424,6 +468,12 @@
           </details>
         </div>
       </div>
+
+      <nav class="next-steps" id="demoNext" aria-label="Continue the demo" hidden>
+        <span>Continue the demo</span>
+        <button type="button" class="ghost" id="demoFix">See the fix</button>
+        <button type="button" class="ghost" id="demoFull">Open a full analysis<svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+      </nav>
 
       <div class="compare-result" id="privResult" tabindex="-1" hidden>
         <header class="result-header"><h2>Agent permissions</h2></header>
@@ -476,7 +526,10 @@
 
   <footer class="page-footer">
     <span>Static analysis. A path is not a proven exploit.</span>
-    <span>Apache-2.0</span>
+    <span class="footer-links"><a href="#help">Help</a>
+      <a href="https://github.com/d01ki/AIBOM-Inspector/blob/main/docs/detection-methodology.md"
+         target="_blank" rel="noopener noreferrer">Methodology</a>
+      <span>Apache-2.0</span></span>
   </footer>
 </div>
 
