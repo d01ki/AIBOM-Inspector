@@ -11,6 +11,7 @@ checks for every feature it touches have run and left evidence.
 | Dependency map | [dependency-map.md](feature-map/dependency-map.md) | manifests, lockfile edges, component linker, graph, Dependencies tab |
 | Exports & conformance | [exports.md](feature-map/exports.md) | CycloneDX, SARIF, HTML report, `aibom conformance` |
 | BOM import | [bom-import.md](feature-map/bom-import.md) | `aibom import-bom`, signatures |
+| MCP refresh | [mcp-refresh.md](feature-map/mcp-refresh.md) | `aibom mcp-refresh`, `aibom mcp-status` |
 | Organization policy | [policy.md](feature-map/policy.md) | rules from outside of the scanned code, `aibom policy-check` |
 | Result store | [store.md](feature-map/store.md) | optional PostgreSQL store, `aibom store` |
 | Behavioral drift | [drift.md](feature-map/drift.md) | `aibom diff`, `/api/diff*`, compare view, `aibom demo` |

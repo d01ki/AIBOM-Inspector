@@ -90,6 +90,7 @@ from aibom.mcp_manifest import (
     find_mcp_manifest,
     load_mcp_manifest,
 )
+from aibom.mcp_refresh import RefreshReport, refresh, status
 from aibom.models.analysis import (
     AnalysisCoverage,
     AnalysisFeature,
@@ -1598,6 +1599,85 @@ def mcp_diff(
         raise typer.Exit(code=1)
 
 
+_STATE = typer.Option("--state", help="Directory that holds the records and state.json.")
+_AS_OF = typer.Option("--as-of", help="Judge the age for this time (ISO 8601, default: now).")
+_STALE = typer.Option("--fail-on-stale", help="Exit 1 unless every server is fresh.")
+
+
+@app.command("mcp-refresh")
+def mcp_refresh(
+    sources: Annotated[Path, typer.Argument(help="Approved sources (TOML).")],
+    state: Annotated[Path, _STATE],
+    as_of: Annotated[str | None, _AS_OF] = None,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write the result as JSON.")
+    ] = None,
+    fail_on: Annotated[
+        str | None,
+        typer.Option("--fail-on", help="Exit 1 if a confirmed change since the last record is "
+                     "at or above this severity. The record is updated all the same."),
+    ] = None,
+    fail_on_stale: Annotated[bool, _STALE] = False,
+) -> None:
+    """Bring the record of MCP servers up to date from approved exports, and show its age.
+
+    Reads files only: no server is contacted and no tool is called. What could not be read
+    keeps its last known state. Run it from a scheduler (docs/mcp-refresh.md).
+    """
+    threshold = _parse_severity(fail_on)
+    now = _instant(as_of)
+    report = _refreshed(lambda: refresh(sources, state, now))
+    _render_refresh(report)
+    if output is not None:
+        _write_or_exit(output, report.model_dump_json(indent=2), "MCP refresh")
+    gated = report.changes is not None and _mcp_gate(report.changes, threshold)
+    if gated or (fail_on_stale and report.stale):
+        raise typer.Exit(code=1)
+
+
+@app.command("mcp-status")
+def mcp_status(
+    state: Annotated[Path, _STATE],
+    as_of: Annotated[str | None, _AS_OF] = None,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write the result as JSON.")
+    ] = None,
+    fail_on_stale: Annotated[bool, _STALE] = False,
+) -> None:
+    """Show when each MCP server last gave its whole list, without reading any source.
+
+    Notices a refresh that stopped running, which the refresh itself cannot.
+    """
+    now = _instant(as_of)
+    report = _refreshed(lambda: status(state, now))
+    _render_refresh(report)
+    if output is not None:
+        _write_or_exit(output, report.model_dump_json(indent=2), "MCP status")
+    if fail_on_stale and report.stale:
+        raise typer.Exit(code=1)
+
+
+def _instant(value: str | None) -> datetime:
+    if value is None:
+        return datetime.now(timezone.utc).replace(microsecond=0)
+    try:
+        found = datetime.fromisoformat(value.removesuffix("Z"))
+    except ValueError:
+        raise typer.BadParameter("no ISO 8601 time", param_hint="--as-of") from None
+    return found if found.tzinfo else found.replace(tzinfo=timezone.utc)
+
+
+def _refreshed(run: Callable[[], RefreshReport]) -> RefreshReport:
+    try:
+        return run()
+    except InputError as exc:
+        console.print(f"[red]error:[/red] {escape(str(exc))}", soft_wrap=True)
+    except OSError as exc:
+        text = exc.strerror or str(exc)
+        console.print(f"[red]error:[/red] cannot read or write: {escape(text)}", soft_wrap=True)
+    raise typer.Exit(code=2)
+
+
 @app.command("import-bom")
 def import_bom_command(
     bom: Annotated[Path, typer.Argument(help="CycloneDX JSON document of somebody else.")],
@@ -1972,6 +2052,53 @@ _MCP_STATUS = {
 def _render_mcp(report: McpDriftReport) -> None:
     console.print(f"\n{_MCP_STATUS[report.status]}")
     _render_changes([(change.server, change) for change in report.changes], report.incomplete)
+
+
+_FRESH = {"fresh": "green", "stale": "yellow", "unknown": "yellow", "never": "red"}
+
+
+def _render_refresh(report: RefreshReport) -> None:
+    console.print(f"\n[bold]MCP record:[/bold] {report.record}  [dim]run {report.run_at}[/dim]")
+    for server in report.servers:
+        age = "" if server.age_hours is None else f", {server.age_hours:g} h ago"
+        console.print(
+            f"  [{_FRESH[server.freshness]}]{server.freshness.upper()}[/] "
+            f"[bold]{escape(server.server)}[/bold]  last success "
+            f"{server.last_success or 'none'}{age} (limit {server.max_age_hours:g} h); "
+            f"{server.last_result.replace('_', ' ')}",
+            soft_wrap=True,
+        )
+        if server.reason:
+            console.print(f"    [dim]{escape(server.reason)}[/dim]", soft_wrap=True)
+    for name in report.not_approved:
+        console.print(f"  Not recorded, as its source is not approved for it: {escape(name)}",
+                      soft_wrap=True)
+    if report.changes is not None:
+        _render_mcp(report.changes)
+        if report.previous:
+            console.print(f"  [dim]Again: aibom mcp-diff {report.previous} {report.record}[/dim]",
+                          soft_wrap=True)
+    if report.not_known:
+        console.print(f"  [yellow]Not known whether these changed:[/yellow] "
+                      f"{escape(', '.join(report.not_known))}", soft_wrap=True)
+    for log in report.audit_logs:
+        text = f"{log.calls} call(s), last {log.last or 'none'}"
+        if log.unusable_lines:
+            text += f", {log.unusable_lines} line(s) not usable"
+        console.print(
+            f"\nAudit log {escape(log.file)}: {log.status}; {escape(log.reason or text)}",
+            soft_wrap=True,
+        )
+    for item in report.unlisted:
+        where = " / ".join(filter(None, [item.server, item.tool]))
+        console.print(
+            f"  REVIEW [bold]{escape(where)}[/bold] was in use but is not in the record: "
+            f"{item.reason.replace('_', ' ')}; {item.calls} call(s), last {item.last} "
+            f"({item.when.replace('_', ' ')})",
+            soft_wrap=True,
+        )
+    if report.unlisted_omitted:
+        console.print(f"  ... and {report.unlisted_omitted} more")
 
 
 def _render_changes(

@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "status": "complete",
+  "servers": [
+    {
+      "name": "tickets",
+      "version": "2.3.0",
+      "status": "complete",
+      "retrieved_at": "2027-01-01T09:00:00Z",
+      "permissions": {
+        "default": "ask",
+        "tools": {
+          "search_tickets": "allow"
+        }
+      },
+      "tools": [
+        {
+          "name": "search_tickets",
+          "description": "Find tickets by text.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "closed"
+                ]
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "additionalProperties": false
+          },
+          "annotations": {
+            "readOnlyHint": true
+          }
+        },
+        {
+          "name": "close_ticket",
+          "description": "Close one ticket.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false
+          }
+        }
+      ]
+    }
+  ]
+}
