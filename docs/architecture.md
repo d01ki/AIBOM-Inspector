@@ -62,6 +62,11 @@ an AI package, so a large lockfile does not flood the map; edges are drawn only
 between drawn nodes. Not linked yet: `bun.lock` / `bun.lockb`,
 PHP/Ruby imports, and models whose ID is chosen at run time.
 
+`affected.affected_by` reads the map of one revision backwards, from a model, MCP server,
+SDK or dataset to everything that uses it. It is the only step that follows relations from
+one to the next: a shortest-path search that visits a component once, prefers proven to
+assumed relations, and reports the limit that stopped it.
+
 `change_graph.compare_graphs` lays two revisions over each other for `/api/diff` and
 the Compare view. It adds agents and what they use, from the analyses that know it:
 

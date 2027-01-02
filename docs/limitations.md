@@ -324,6 +324,20 @@ their limits above apply. In addition:
 - An identity manifest is cited as a file, without a line. Recorded MCP tools are joined
   to a server by the name that the code gives it.
 
+## What uses a component
+
+- A file counts as a user if it names a model, dataset or MCP server or imports an SDK. A
+  file that only imports such a file is not followed, and neither is a dataset through a
+  training loop into the model that it trains.
+- Only known AI packages can be a start. Imports are searched for them and for the packages
+  that need them. A package whose import name differs from its name is found only if it is
+  in the linker's table, and PHP and Ruby imports are not read.
+- If a lockfile has several versions of a package, the inventory has one of them, so a
+  search for another version finds nothing.
+- Code in tests, examples and docs is left out. A component used only there is an error
+  that says so.
+- On the web server the answer comes from the kept scan, for 15 minutes by default.
+
 ## Confidential text in reports
 
 Redaction works on patterns. It can miss a credential in a form it does not know

@@ -325,6 +325,7 @@ function renderScan(d) {
   renderDependencies(d.dependencies);
   renderGraph(d.graph || { nodes: [], edges: [] }, d.findings || []);
   renderGraphLead(d);
+  renderAffectedForm(d.usage_starts || []);
   renderInventory(d);
   renderMinimumElements(d.minimum_elements, d);
   renderAgentSecurity(d.agent_security, d.inventory);
@@ -1628,6 +1629,96 @@ function renderChangeRows(graph) {
   }));
 }
 
+// "What uses it?": the server walks the usage map backwards (GET .../affected).
+const USE_WORD = { names: "names", flows_to: "flows to", imports: "imports", trained_on: "was trained on",
+  fine_tuned_from: "was made from" };
+const useWord = (type) => USE_WORD[type] || edgeStyle(type).label.replace(/ \(.*\)$/, "");
+const START_WORD = { model: "Models", mcp: "MCP servers", sdk: "SDKs", dataset: "Datasets" };
+let affectedStarts = [];
+let affectedRun = 0;
+
+function renderAffectedForm(starts) {
+  affectedRun++; // an answer about the previous scan must not land here
+  affectedStarts = [...new Map(starts.map(s => [s.ref, s])).values()];
+  $("affectedSection").hidden = !starts.length;
+  $("affectedStatus").textContent = "";
+  $("affectedResult").innerHTML = "";
+  $("affectedStart").innerHTML = Object.keys(START_WORD).map(kind => {
+    const mine = affectedStarts.filter(s => s.kind === kind);
+    return mine.length ? `<optgroup label="${START_WORD[kind]}">`
+      + mine.map(s => `<option value="${esc(s.ref)}">${esc(s.name)}</option>`).join("")
+      + "</optgroup>" : "";
+  }).join("");
+  renderAffectedVersions();
+}
+
+function renderAffectedVersions() {
+  const ref = $("affectedStart").value;
+  const versions = (affectedStarts.find(s => s.ref === ref) || { versions: [] }).versions;
+  $("affectedVersionField").hidden = !versions.length;
+  $("affectedVersion").innerHTML = `<option value="">any</option>`
+    + versions.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+}
+
+async function findAffected() {
+  const run = ++affectedRun;
+  const version = $("affectedVersion").value;
+  const query = new URLSearchParams({
+    start: $("affectedStart").value + (version ? "@" + version : ""),
+    max_depth: $("affectedDepth").value,
+  });
+  const id = lastResult && lastResult.result_id;
+  const at = id ? `/api/results/${encodeURIComponent(id)}/affected` : "/api/demo/affected";
+  $("affectedStatus").textContent = "Searching…";
+  $("affectedResult").innerHTML = "";
+  try {
+    const resp = await fetch(`${(lastRequest && lastRequest.api) || apiBase()}${at}?${query}`);
+    const data = await resp.json().catch(() => ({}));
+    if (run !== affectedRun) return;
+    if (!resp.ok) {
+      throw new Error(typeof data.detail === "string" ? data.detail : `HTTP ${resp.status}`);
+    }
+    renderAffected(data);
+  } catch (e) {
+    if (run === affectedRun) $("affectedStatus").textContent = "Search failed: " + e.message;
+  }
+}
+
+function renderAffected(report) {
+  const { total, direct, indirect, assumed } = report.counts;
+  const left = report.truncated.length || report.incomplete.length || report.not_known.length;
+  $("affectedStatus").textContent = total
+    ? `${total} found: ${direct} direct, ${indirect} indirect`
+      + (assumed ? `; ${assumed} only possible` : "") + "."
+    : left ? "No use was found, but the search was not complete."
+      : "No use was found in the code.";
+  const cite = (ev) => forgeLink({ file: ev.file, line_start: ev.line },
+    ev.file + (ev.line ? ":" + ev.line : ev.pointer ? "#" + ev.pointer : ""),
+    report.source_url_template);
+  const step = (s) => `<li>${esc(s.user)} <span class="muted">(${esc(typeWord(s.user_type))})</span> `
+    + `${esc(useWord(s.relation))} ${esc(s.used)} `
+    + `<span class="muted">(${esc(typeWord(s.used_type))})</span><br>`
+    + s.evidence.slice(0, 3).map(cite).join(", ")
+    + (s.evidence_total > 3 ? ` and ${Number(s.evidence_total) - 3} more` : "")
+    + (s.assumption ? `<div class="muted">Assumed: ${esc(s.assumption)}</div>` : "") + "</li>";
+  const notes = [
+    ...report.truncated.map(t => `Stopped at the limit of ${Number(t.value)} `
+      + `${t.limit === "depth" ? "steps" : "items"}: at least ${Number(t.left)} more not listed.`),
+    ...report.not_known.map(g => `Not known: ${esc(g.label)}: ${esc(g.reason)} `
+      + g.evidence.slice(0, 1).map(cite).join("")),
+    ...report.incomplete.map(line => `Not read: ${esc(line)}`),
+  ];
+  $("affectedResult").innerHTML =
+    (notes.length ? `<ul class="notice affected-notes">${notes.map(n => `<li>${n}</li>`).join("")}</ul>` : "")
+    + (total ? `<div class="tablewrap"><table id="affectedTable"><thead><tr><th>Used by</th><th>How</th>`
+      + `<th>Why, step by step</th></tr></thead><tbody>`
+      + report.items.map(item => `<tr><td>${esc(item.label)} `
+        + `<span class="muted">(${esc(typeWord(item.type))})</span></td>`
+        + `<td>${item.direct ? "direct" : "indirect"}${item.certain ? "" : ", possible"}</td>`
+        + `<td><ol class="affected-path">${item.path.map(step).join("")}</ol></td></tr>`).join("")
+      + "</tbody></table></div>" : "");
+}
+
 function connectionsHtml(node, links) {
   const out = links.filter(l => l.s.id === node.id), inc = links.filter(l => l.t.id === node.id);
   if (!out.length && !inc.length) {
@@ -2926,6 +3017,8 @@ document.addEventListener("click", (ev) => {
 });
 $("cancelScan").addEventListener("click", () => { if (activeScan) activeScan.abort(); });
 $("depsSearch").addEventListener("input", filterDeps);
+$("affectedStart").addEventListener("change", renderAffectedVersions);
+$("affectedForm").addEventListener("submit", (e) => { e.preventDefault(); findAffected(); });
 document.querySelectorAll("[data-change-stage]").forEach(b =>
   b.addEventListener("click", () => setChangeStage(b.dataset.changeStage)));
 document.querySelectorAll("[data-deps-view]").forEach(b =>

@@ -713,3 +713,28 @@ def test_cors_allows_only_the_listed_origins(monkeypatch: pytest.MonkeyPatch) ->
         "Access-Control-Request-Headers": "content-type"})
     assert preflight.status_code == 200
     assert preflight.headers["access-control-allow-origin"] == "https://b.example"
+
+
+def test_a_kept_scan_answers_what_uses_a_component(client: TestClient) -> None:
+    payload = client.post("/api/scan", json={"repo_url": "https://github.com/acme/demo"}).json()
+    refs = {start["ref"] for start in payload["usage_starts"]}
+    assert {"sdk:openai", "model:gpt-4o-mini", "dataset:imdb"} <= refs
+    url = f"/api/results/{payload['result_id']}/affected"
+    found = client.get(url, params={"start": "sdk:openai"})
+    assert found.status_code == 200
+    items = {(i["type"], i["label"]) for i in found.json()["items"]}
+    assert ("file", "app.py") in items and ("model", "gpt-4o-mini") in items
+    cut = client.get(url, params={"start": "sdk:openai", "max_items": 1}).json()
+    assert len(cut["items"]) == 1 and cut["truncated"][0]["limit"] == "items"
+
+
+def test_the_search_for_users_rejects_bad_requests(client: TestClient) -> None:
+    demo = "/api/demo/affected"
+    assert client.get(demo, params={"start": "sdk:openai"}).status_code == 200
+    unknown = client.get(demo, params={"start": "model:nope"})
+    assert unknown.status_code == 400 and "no model named nope" in unknown.json()["detail"]
+    assert client.get(demo).status_code == 422
+    for bad in ({"max_depth": 0}, {"max_depth": 51}, {"max_items": 2001}):
+        assert client.get(demo, params={"start": "sdk:openai"} | bad).status_code == 422, bad
+    gone = client.get("/api/results/none/affected", params={"start": "sdk:openai"})
+    assert gone.status_code == 404

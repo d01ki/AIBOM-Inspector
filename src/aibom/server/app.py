@@ -14,7 +14,7 @@ from contextlib import AbstractContextManager, asynccontextmanager, contextmanag
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,6 +22,17 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from aibom import __version__
+from aibom.affected import (
+    DEFAULT_MAX_DEPTH,
+    DEFAULT_MAX_ITEMS,
+    MAX_DEPTH,
+    MAX_ITEMS,
+    UnknownStart,
+    UsageGraph,
+    affected_by,
+    start_points,
+    usage_graph,
+)
 from aibom.agent_security.analyzer import analyze as analyze_agents
 from aibom.agent_security.drift import compare_reports as compare_privileges
 from aibom.agent_security.models import AgentSecurityReport
@@ -59,6 +70,9 @@ from aibom.vuln.osv import group_by_package
 # A cloner takes a URL (and optional git ref) and returns a context manager
 # yielding the checkout path.
 Cloner = Callable[..., AbstractContextManager[Path]]
+StartQuery = Annotated[str, Query(max_length=512, description="kind:name or kind:name@version")]
+DepthQuery = Annotated[int, Query(ge=1, le=MAX_DEPTH)]
+ItemsQuery = Annotated[int, Query(ge=1, le=MAX_ITEMS)]
 # Called with a stage id as each scan step starts; raising stops the scan.
 Progress = Callable[[str], None]
 
@@ -293,8 +307,10 @@ def create_app() -> FastAPI:
     ) -> dict[str, Any]:
         _validated(req.repo_url, req.ref)  # a typo is a 400 and costs no budget
         with slots.held(client):
-            result, agents = _scan_with_agents(req, cloner)
-        return _to_payload(req.repo_url, result, agents) | {"result_id": results.put(result)}
+            result, agents, usage = _scan_with_agents(req, cloner)
+        return _to_payload(req.repo_url, result, agents, usage) | {
+            "result_id": results.put(result, usage)
+        }
 
     @app.post("/api/scan/stream")
     async def scan_stream(
@@ -326,9 +342,15 @@ def create_app() -> FastAPI:
     @functools.lru_cache(maxsize=1)
     def demo_payload() -> dict[str, Any]:
         result = demo_result()
+        agents, usage = demo_usage()
+        return _to_payload("built-in://impact-demo", result, agents, usage)
+
+    @functools.lru_cache(maxsize=1)
+    def demo_usage() -> tuple[dict[str, Any] | None, UsageGraph | None]:
         path = impact_demo_path()
-        agents = _agent_payload(path, result, "built-in://impact-demo") if path else None
-        return _to_payload("built-in://impact-demo", result, agents)
+        if path is None:
+            return None, None
+        return _agents_and_usage(path, demo_result(), "built-in://impact-demo")
 
     @app.post("/api/demo")
     def demo_scan() -> dict[str, Any]:
@@ -506,6 +528,22 @@ def create_app() -> FastAPI:
         """The SARIF log of a recent scan, without cloning or scanning again."""
         return to_sarif(kept(result_id).findings)
 
+    @app.get("/api/results/{result_id}/affected")
+    def kept_affected(
+        result_id: str, start: StartQuery, max_depth: DepthQuery = DEFAULT_MAX_DEPTH,
+        max_items: ItemsQuery = DEFAULT_MAX_ITEMS,
+    ) -> dict[str, Any]:
+        """What uses a model, MCP server, SDK or dataset of a recent scan."""
+        kept(result_id)
+        return _affected(results.usage(result_id), start, max_depth, max_items)
+
+    @app.get("/api/demo/affected")
+    def demo_affected(
+        start: StartQuery, max_depth: DepthQuery = DEFAULT_MAX_DEPTH,
+        max_items: ItemsQuery = DEFAULT_MAX_ITEMS,
+    ) -> dict[str, Any]:
+        return _affected(demo_usage()[1], start, max_depth, max_items)
+
     @app.post("/api/demo/sarif")
     def demo_sarif() -> dict[str, Any]:
         return to_sarif(demo_result().findings)
@@ -674,10 +712,10 @@ def _stream_scan(
 
     def work() -> None:
         try:
-            result, agents = _scan_with_agents(req, cloner, progress=report)
+            result, agents, usage = _scan_with_agents(req, cloner, progress=report)
             report("report")
-            payload = _to_payload(req.repo_url, result, agents)
-            put({"result": payload | {"result_id": results.put(result)}})
+            payload = _to_payload(req.repo_url, result, agents, usage)
+            put({"result": payload | {"result_id": results.put(result, usage)}})
         except ScanCancelled:
             pass
         except HTTPException as exc:
@@ -708,17 +746,32 @@ def _scan(req: ScanRequest, cloner: Cloner) -> ScanResult:
     return _scan_with_agents(req, cloner, agents=False)[0]
 
 
-def _agent_payload(path: Path, result: ScanResult, label: str) -> dict[str, Any]:
+def _affected(
+    usage: UsageGraph | None, start: str, max_depth: int, max_items: int
+) -> dict[str, Any]:
+    if usage is None:
+        raise HTTPException(status_code=503, detail="the usage map of this result is unavailable")
+    try:
+        report = affected_by(usage, start, max_depth=max_depth, max_items=max_items)
+    except UnknownStart as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return report.model_dump(mode="json")
+
+
+def _agents_and_usage(
+    path: Path, result: ScanResult, label: str
+) -> tuple[dict[str, Any], UsageGraph]:
     """Agent -> MCP -> tool -> operation analysis, or the reason it could not run.
 
     Uses ``aibom-identity.yaml`` from the target when present (as the CLI does);
-    without it every verdict is ``unknown``, never guessed.
+    without it every verdict is ``unknown``, never guessed.  The second part is
+    the map that :func:`affected_by` reads; it needs the checkout, so it is made here.
     """
-    try:
-        report = analyze_agents(path, result.inventory, display_target=label)
-    except (InputError, FileNotFoundError) as exc:
-        return {"error": str(exc)}
-    return report.model_dump(mode="json")
+    agents = _agent_report(path, result, label)
+    usage = usage_graph(
+        Revision(scan=result, agents=agents, mcp=_mcp_manifest(path)), path
+    )
+    return {"error": agents} if isinstance(agents, str) else agents.model_dump(mode="json"), usage
 
 
 def _scan_with_agents(
@@ -727,7 +780,7 @@ def _scan_with_agents(
     *,
     agents: bool = True,
     progress: Progress | None = None,
-) -> tuple[ScanResult, dict[str, Any] | None]:
+) -> tuple[ScanResult, dict[str, Any] | None, UsageGraph | None]:
     report = progress or (lambda _stage: None)
     try:
         display = normalize_repo_url(req.repo_url)
@@ -751,8 +804,10 @@ def _scan_with_agents(
             result.inventory.stats.clone_ms = clone_ms
             if agents:
                 report("agents")
-            agent_report = _agent_payload(path, result, display) if agents else None
-            return result, agent_report
+            if not agents:
+                return result, None, None
+            agent_report, usage = _agents_and_usage(path, result, display)
+            return result, agent_report, usage
     except CloneError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -770,7 +825,10 @@ def _run_demo() -> ScanResult:
 
 
 def _to_payload(
-    repo_url: str, result: ScanResult, agent_security: dict[str, Any] | None = None
+    repo_url: str,
+    result: ScanResult,
+    agent_security: dict[str, Any] | None = None,
+    usage: UsageGraph | None = None,
 ) -> dict[str, Any]:
     inv = result.inventory
     policy_inventory = production_view(inv)
@@ -799,6 +857,8 @@ def _to_payload(
         "cyclonedx": bom,
         "minimum_elements": evaluate_cyclonedx(bom).to_dict(),
         "agent_security": agent_security,
+        # Where GET /api/results/{id}/affected can start.
+        "usage_starts": [p.model_dump(mode="json") for p in start_points(usage)] if usage else [],
     }
 
 

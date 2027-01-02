@@ -136,10 +136,15 @@ def compare_graphs(baseline: Revision, candidate: Revision) -> ChangeGraph:
     return _Join(baseline, candidate).run()
 
 
+def one_revision(revision: Revision) -> _Side:
+    """The same joined map for one revision, with every package and every place."""
+    return _Join(revision, None).joined()
+
+
 # -- one side ------------------------------------------------------------------------
 
 
-class _Fact(BaseModel):
+class Fact(BaseModel):
     """Something in one revision, before the other one is looked at."""
 
     type: str
@@ -177,10 +182,10 @@ class _Side:
         self.unread: dict[str, str] = {}
         #: the same, for what is often not stated and so is no sign of a failed reading
         self.silent: dict[str, str] = {}
-        self.nodes: dict[str, _Fact] = {}
-        self.edges: dict[_EdgeKey, _Fact] = {}
+        self.nodes: dict[str, Fact] = {}
+        self.edges: dict[_EdgeKey, Fact] = {}
 
-    def node(self, key: str, fact: _Fact) -> str:
+    def node(self, key: str, fact: Fact) -> str:
         known = self.nodes.setdefault(key, fact)
         if known is not fact:
             _extend(known.evidence, fact.evidence)
@@ -201,14 +206,14 @@ class _Side:
     ) -> None:
         if source not in self.nodes or target not in self.nodes:
             return
-        known = self.edges.setdefault((source, kind, target), _Fact(type=kind, label=kind))
+        known = self.edges.setdefault((source, kind, target), Fact(type=kind, label=kind))
         known.scopes |= set(scopes)
         for name, items in (values or {}).items():
             known.values[name] = sorted({*(known.values.get(name) or []), *(items or [])})
         _extend(known.evidence, evidence)
         _extend(known.through, self.nodes[source].through)
 
-    def why_absent(self, fact: _Fact) -> str | None:
+    def why_absent(self, fact: Fact) -> str | None:
         """Why this side could miss something that the other one has."""
         if missed_evidence([*fact.evidence, *fact.through], self.missed):
             return "a file that has it on the other side could not be analyzed"
@@ -220,18 +225,24 @@ class _Side:
 
 
 class _Join:
-    def __init__(self, baseline: Revision, candidate: Revision) -> None:
-        self.sides = (_Side(baseline), _Side(candidate))
+    def __init__(self, baseline: Revision, candidate: Revision | None) -> None:
+        before = _Side(baseline)
+        #: one revision alone is both sides, so nothing differs
+        self.sides = (before, before if candidate is None else _Side(candidate))
         #: node key -> changes that another comparison found
         self.found: dict[str, list[ItemChange]] = defaultdict(list)
         #: (server key, tool name) -> the tool in that server's code
         self.in_code: dict[tuple[str, str], str] = {}
 
-    def run(self) -> ChangeGraph:
+    def joined(self) -> _Side:
         self._scopes()
         self._inventory()
         self._agents()
         self._mcp_servers()
+        return self.sides[0]
+
+    def run(self) -> ChangeGraph:
+        self.joined()
         nodes = self._nodes()
         edges = self._edges({node.id: node for node in nodes})
         changes = {item.change for item in [*nodes, *edges]}
@@ -296,6 +307,8 @@ class _Join:
             # still in the other one.
             flagged = set(worst_severities(scan.findings))
             drawn |= {side.keys[e.id] for e in drawn_entities(side.view, flagged)}
+        if self.sides[0] is self.sides[1]:
+            drawn = set(self.sides[0].keys.values())
         for side, scan in zip(self.sides, scans, strict=True):
             worst = worst_severities(scan.findings)
             for entity in side.view.entities:
@@ -314,7 +327,7 @@ class _Join:
                 severity = worst.get(entity.id)
                 side.node(
                     side.keys[entity.id],
-                    _Fact(
+                    Fact(
                         type=entity.type.value,
                         label=entity.name,
                         entity_id=entity.id,
@@ -391,7 +404,7 @@ class _Join:
                 self.found[owner].append(_from_change(change))
 
     @staticmethod
-    def _agent_fact(side: _Side, profile: AgentProfile) -> _Fact:
+    def _agent_fact(side: _Side, profile: AgentProfile) -> Fact:
         notes = [gap.detail or gap.reason for gap in profile.gaps]
         if profile.model_unresolved:
             notes.append("its model could not be read from the code")
@@ -404,7 +417,7 @@ class _Join:
                 for agent in side.report.agents
                 if agent.id == profile.record_id
             ]
-        return _Fact(
+        return Fact(
             type="agent",
             label=profile.label,
             notes=notes,
@@ -444,7 +457,7 @@ class _Join:
                 notes = [] if tool.resolved else ["its code was not found"]
                 target = side.node(
                     defined.get(tool.name) or _key("tool", key, tool.name),
-                    _Fact(type="tool", label=tool.name, notes=notes, unresolved=not tool.resolved,
+                    Fact(type="tool", label=tool.name, notes=notes, unresolved=not tool.resolved,
                           evidence=tool.evidence or list(profile.evidence), scopes=scopes),
                 )
             side.edge(
@@ -478,7 +491,7 @@ class _Join:
         )
         return side.node(
             _key("model", name.lower(), "of an agent"),
-            _Fact(type="model", label=name, notes=[note], evidence=list(profile.evidence),
+            Fact(type="model", label=name, notes=[note], evidence=list(profile.evidence),
                   scopes={_AGENTS}),
         )
 
@@ -495,7 +508,7 @@ class _Join:
         ]
         target = side.node(
             _key("identity", identity_id),
-            _Fact(type="identity", label=identity_id, evidence=list(evidence),
+            Fact(type="identity", label=identity_id, evidence=list(evidence),
                   through=list(side.nodes[key].evidence),
                   scopes={_AGENTS, _IDENTITY}),
         )
@@ -566,7 +579,7 @@ class _Join:
         if target not in side.nodes:
             side.node(
                 target,
-                _Fact(type="mcp_server", label=connection.server_label,
+                Fact(type="mcp_server", label=connection.server_label,
                       unresolved=in_code is not None,
                       evidence=list(connection.evidence), scopes={_AGENTS}),
             )
@@ -586,7 +599,7 @@ class _Join:
             if owner is None or owner not in side.nodes:
                 owner = side.node(
                     _key("mcp_server", server.name),
-                    _Fact(type="mcp_server", label=server.name, evidence=[at], scopes=scopes),
+                    Fact(type="mcp_server", label=server.name, evidence=[at], scopes=scopes),
                 )
             if not server.complete:
                 side.nodes[owner].notes.append("its tools were not retrieved completely")
@@ -598,7 +611,7 @@ class _Join:
                 )
                 target = side.node(
                     self._recorded_tool(owner, tool.name),
-                    _Fact(type="tool", label=tool.name, evidence=[place], scopes=scopes),
+                    Fact(type="tool", label=tool.name, evidence=[place], scopes=scopes),
                 )
                 side.edge(target, "served_by", owner, [place], scopes=scopes)
 
@@ -664,7 +677,7 @@ class _Join:
         return sorted(edges, key=lambda e: (order[e.source], e.type, order[e.target]))
 
     def _judge(
-        self, old: _Fact | None, new: _Fact | None, found: list[ItemChange]
+        self, old: Fact | None, new: Fact | None, found: list[ItemChange]
     ) -> tuple[str, str | None, list[ItemChange]]:
         before, after = self.sides
         if old is None or new is None:
@@ -709,7 +722,14 @@ def _key(kind: str, *parts: str) -> str:
 
 
 def _extend(into: list[Any], items: Iterable[Any]) -> None:
-    into.extend(item for item in items if item not in into)
+    def same(item: Any) -> Any:
+        return tuple(item.__dict__.values()) if isinstance(item, SecEvidence) else item
+
+    seen = {same(item) for item in into}
+    for item in items:
+        if same(item) not in seen:
+            seen.add(same(item))
+            into.append(item)
 
 
 def _text(value: object) -> str:
@@ -751,7 +771,7 @@ def _from_change(change: CapabilityChange | McpChange) -> ItemChange:
     )
 
 
-def _shown(fact: _Fact | None) -> GraphSide | None:
+def _shown(fact: Fact | None) -> GraphSide | None:
     if fact is None:
         return None
     return GraphSide(

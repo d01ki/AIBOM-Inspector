@@ -19,6 +19,19 @@ from rich.markup import escape
 from rich.table import Table
 
 from aibom import __version__
+from aibom.affected import (
+    DEFAULT_MAX_DEPTH,
+    DEFAULT_MAX_ITEMS,
+    MAX_DEPTH,
+    MAX_ITEMS,
+    AffectedReport,
+    PathStep,
+    StartPoint,
+    UnknownStart,
+    affected_by,
+    start_points,
+    usage_graph,
+)
 from aibom.agent_security.analyzer import analyze as analyze_agents
 from aibom.agent_security.drift import compare_reports as compare_privileges
 from aibom.agent_security.manifest import DEFAULT_MANIFEST
@@ -39,6 +52,7 @@ from aibom.capability_drift import (
     CapabilityDriftReport,
     compare_capabilities,
 )
+from aibom.change_graph import Revision
 from aibom.compliance.minimum_elements import (
     ElementOrigin,
     ElementStatus,
@@ -61,6 +75,7 @@ from aibom.export.sarif import to_sarif_json
 from aibom.impact import ImpactPath, build_impact_paths
 from aibom.inventory import Inventory
 from aibom.mcp_manifest import (
+    DEFAULT_MCP_MANIFEST,
     McpChange,
     McpDriftReport,
     McpManifest,
@@ -1093,6 +1108,122 @@ def _mcp_gate(report: McpDriftReport, threshold: Severity | None) -> bool:
     return threshold is not None and any(
         change.gates and Severity(change.severity).rank >= threshold.rank
         for change in report.changes
+    )
+
+
+@app.command("affected")
+def affected(
+    target: Annotated[Path, typer.Argument(help="Repository or source directory.")],
+    start: Annotated[
+        str | None,
+        typer.Option(
+            "--from",
+            help="Where to start: model:NAME, mcp:NAME, sdk:NAME or dataset:NAME, for a model "
+            "or SDK also with @VERSION. Without it, the possible starts are listed.",
+        ),
+    ] = None,
+    max_depth: Annotated[
+        int, typer.Option(min=1, max=MAX_DEPTH, help="Steps to follow from the start.")
+    ] = DEFAULT_MAX_DEPTH,
+    max_items: Annotated[
+        int, typer.Option(min=1, max=MAX_ITEMS, help="Items to list.")
+    ] = DEFAULT_MAX_ITEMS,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write the result as JSON.")
+    ] = None,
+) -> None:
+    """Show what uses a model, an MCP server, an SDK or a dataset.
+
+    Follows the relations the code proves backwards, to agents, prompts, tools and
+    files, with the evidence of every step. Offline; nothing is executed.
+    """
+    if not target.exists():
+        console.print(f"[red]error:[/red] no such file or directory: {escape(str(target))}")
+        raise typer.Exit(code=2)
+    scan = run_scan(target)
+    agents: AgentSecurityReport | str
+    mcp: McpManifest | str | None
+    try:
+        agents = analyze_agents(target, scan.inventory, display_target=target.name)
+    except (InputError, FileNotFoundError) as exc:
+        agents = str(exc)
+    try:
+        mcp = find_mcp_manifest(target, DEFAULT_MCP_MANIFEST)
+    except (InputError, FileNotFoundError) as exc:
+        mcp = str(exc)
+    graph = usage_graph(Revision(scan=scan, agents=agents, mcp=mcp), target)
+    if start is None:
+        _render_starts(start_points(graph))
+        if output is not None:
+            starts = [point.model_dump(mode="json") for point in start_points(graph)]
+            _write_or_exit(output, json.dumps({"starts": starts}, indent=2), "Starts")
+        return
+    try:
+        report = affected_by(graph, start, max_depth=max_depth, max_items=max_items)
+    except UnknownStart as exc:
+        console.print(f"[red]error:[/red] {escape(str(exc))}", soft_wrap=True)
+        for line in graph.incomplete:
+            console.print(f"  [dim]Not read: {escape(line)}[/dim]", soft_wrap=True)
+        raise typer.Exit(code=2) from None
+    _render_affected(report)
+    if output is not None:
+        _write_or_exit(output, report.model_dump_json(indent=2), "Result")
+
+
+def _render_starts(starts: list[StartPoint]) -> None:
+    if not starts:
+        console.print("No model, MCP server, SDK or dataset was found.")
+        return
+    console.print("Start with [bold]--from[/bold] and one of:")
+    for point in starts:
+        versions = f"  (versions: {', '.join(point.versions)})" if point.versions else ""
+        console.print(f"  {escape(point.ref + versions)}", soft_wrap=True, highlight=False)
+
+
+def _render_affected(report: AffectedReport) -> None:
+    counts = report.counts
+    kinds = ", ".join(f"{number} {kind}" for kind, number in report.by_type.items())
+    console.print(
+        f"[bold]{escape(report.start)}[/bold] is used by {counts['total']}: "
+        f"{counts['direct']} directly, {counts['indirect']} indirectly"
+        + (f" ({escape(kinds)})" if kinds else ""),
+        soft_wrap=True,
+    )
+    for item in report.items:
+        word = ("direct" if item.direct else "indirect") + ("" if item.certain else ", possible")
+        console.print(
+            f"  {word}: [bold]{escape(item.label)}[/bold] ({item.type})", soft_wrap=True
+        )
+        for step in item.path:
+            console.print(f"    [dim]{escape(_step_line(step))}[/dim]", soft_wrap=True)
+    for cut in report.truncated:
+        what = f"{cut.value} steps" if cut.limit == "depth" else f"{cut.value} items"
+        console.print(
+            f"[yellow]Stopped at the limit of {what}; at least {cut.left} more not listed.[/yellow]"
+            f" Raise --max-{cut.limit}.", soft_wrap=True,
+        )
+    for gap in report.not_known:
+        console.print(f"  [dim]Not known: {escape(f'{gap.label}: {gap.reason}')}[/dim]",
+                      soft_wrap=True)
+    for line in report.incomplete:
+        console.print(f"  [dim]Not read: {escape(line)}[/dim]", soft_wrap=True)
+    if not report.items:
+        console.print("No use was found in the code." if report.complete else
+                      "No use was found, but the search was not complete.")
+
+
+def _step_line(step: PathStep) -> str:
+    places = ", ".join(item.ref() for item in step.evidence[:3])
+    more = step.evidence_total - 3
+    # A provider's service and its package often have the same name.
+    user, used = (
+        f"{label} ({kind})" if kind in {"package", "service"} else label
+        for label, kind in ((step.user, step.user_type), (step.used, step.used_type))
+    )
+    return (
+        f"{user} {step.relation.replace('_', ' ')} {used}"
+        f"  {places}{f' and {more} more' if more > 0 else ''}"
+        + (f"  [assumed: {step.assumption}]" if step.assumption else "")
     )
 
 

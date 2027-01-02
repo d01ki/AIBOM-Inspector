@@ -227,7 +227,8 @@ def _injection_checks(page: Any, port: int) -> tuple[dict[str, Any], list[str]]:
         response = route.fetch()
         route.fulfill(response=response, json=_taint(response.json()))
 
-    patterns = ("**/api/demo", "**/api/diff/demo*", "**/api/agent-drift/demo*")
+    patterns = ("**/api/demo", "**/api/diff/demo*", "**/api/agent-drift/demo*",
+                "**/api/demo/affected*")
     for pattern in patterns:
         page.route(pattern, tainted)
     count = "() => [window.__xss || 0, document.querySelectorAll('[data-pwned]').length]"
@@ -242,6 +243,12 @@ def _injection_checks(page: Any, port: int) -> tuple[dict[str, Any], list[str]]:
             page.wait_for_selector("#graph svg", timeout=60_000)
             # Opens the detail panel, which renders names and evidence too.
             page.locator("#graph .node circle").first.dispatch_event("click")
+            # The names in the list are tainted too, and the server knows none of them.
+            page.evaluate("""() => { const pick = document.querySelector('#affectedStart');
+              pick.add(new Option('openai', 'sdk:openai')); pick.value = 'sdk:openai';
+              document.querySelector('#affectedVersion').value = ''; }""")
+            page.locator("#affectedRun").click()
+            page.wait_for_selector("#affectedTable", timeout=60_000)
     checks["sample"] = page.evaluate(count)
     for button in ("#compareDemoPy", "#driftDemoPolicy", "#driftDemoMcp"):
         page.goto(f"http://127.0.0.1:{port}/#compare")
@@ -454,6 +461,52 @@ def _change_graph_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any
     return checks, failures
 
 
+def _affected_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any], list[str]]:
+    """"What uses it?": the table is the API's answer, and a limit that was hit is said."""
+    failures: list[str] = []
+    page.set_viewport_size({"width": 1280, "height": 1000})
+    page.goto(f"http://127.0.0.1:{port}/")
+    page.locator("#runDemo").click()
+    page.wait_for_selector("#securitySummary .headline", timeout=60_000)
+    page.locator('[data-tab="graph"]').click()
+
+    def search(depth: int) -> dict[str, Any]:
+        page.locator("#affectedDepth").fill(str(depth))
+        with page.expect_response(lambda r: "/affected?" in r.url) as response:
+            page.locator("#affectedDepth").press("Enter")
+        page.wait_for_function(
+            "() => /found|No use/.test(document.querySelector('#affectedStatus').textContent)"
+        )
+        answer: dict[str, Any] = response.value.json()
+        return answer
+
+    page.locator("#affectedStart").select_option("sdk:openai")
+    checks: dict[str, Any] = {"versions": page.locator("#affectedVersion option").all_inner_texts()}
+    answer = search(10)
+    rows = page.locator("#affectedTable tbody tr")
+    checks |= {"status": page.locator("#affectedStatus").inner_text(), "rows": rows.count()}
+    if rows.count() != len(answer["items"]) or not rows.count():
+        failures.append("affected: the table does not have the API's items")
+    steps = page.locator("#affectedTable .affected-path > li").count()
+    if steps != sum(len(item["path"]) for item in answer["items"]):
+        failures.append("affected: a path lacks a step")
+    if "uv.lock:" not in rows.last.inner_text():
+        failures.append("affected: the path of the last row cites no lockfile line")
+    page.locator("#affectedSection").screenshot(path=str(out / f"ui-{DEMOS}-affected.png"))
+    search(1)
+    checks["limited"] = page.locator("#affectedResult .affected-notes").inner_text()
+    if "Stopped at the limit of 1 steps" not in checks["limited"]:
+        failures.append("affected: the depth limit is not reported")
+    page.set_viewport_size({"width": 390, "height": 900})
+    checks["overflow_390"] = page.evaluate(
+        "() => document.documentElement.scrollWidth - document.documentElement.clientWidth"
+    )
+    if checks["overflow_390"] > 0:
+        failures.append("affected: the page scrolls sideways at 390 px")
+    page.locator("#affectedSection").screenshot(path=str(out / f"ui-{DEMOS}-affected-390.png"))
+    return checks, failures
+
+
 def _graph_checks(page: Any, host: str, legend: str, detail: str) -> dict[str, Any]:
     """Count nodes/edges/arrows in one graph and read the best-connected node's panel."""
     checks: dict[str, Any] = {
@@ -559,6 +612,9 @@ def run_demos(out: Path) -> int:
             failures += problems
             checks, problems = _change_graph_checks(page, port, out)
             report["checks"]["change-graph"] = checks
+            failures += problems
+            checks, problems = _affected_checks(page, port, out)
+            report["checks"]["affected"] = checks
             failures += problems
             checks, problems = _injection_checks(page, port)
             report["checks"]["injection"] = checks

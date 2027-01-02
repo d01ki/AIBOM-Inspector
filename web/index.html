@@ -302,6 +302,20 @@
           </div>
           <div class="card detail" id="graphDetail"></div>
         </div>
+        <div class="affected" id="affectedSection" hidden>
+          <h3 id="affected-title">What uses it?</h3>
+          <p class="section-description">Choose a model, an MCP server, an SDK or a dataset to
+            see the agents, prompts, tools and files that depend on it, and why.</p>
+          <form id="affectedForm" class="affected-form" aria-labelledby="affected-title">
+            <label>Component <select id="affectedStart"></select></label>
+            <label id="affectedVersionField">Version <select id="affectedVersion"></select></label>
+            <label>Steps to follow
+              <input id="affectedDepth" type="number" min="1" max="50" value="10" required></label>
+            <button type="submit" id="affectedRun">Find users</button>
+          </form>
+          <div id="affectedStatus" role="status"></div>
+          <div id="affectedResult"></div>
+        </div>
       </section>
 
       <section class="tab-panel" id="agentSection" data-panel="agent" aria-labelledby="agent-title" hidden>

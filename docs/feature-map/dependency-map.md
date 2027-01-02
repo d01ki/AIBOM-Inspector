@@ -18,6 +18,9 @@ proves it. The edge rules are in
   (`source`, `target`, `type`, `evidence[]`). The demo APIs carry one map per
   revision: `/api/agent-drift/demo` → `revisions.<stage>.graph`,
   `/api/diff/demo` → `baseline.graph` / `candidate.graph`.
+- Backwards: `aibom affected <path> --from kind:name[@version]`,
+  `GET /api/results/{id}/affected`, `GET /api/demo/affected`, and "What uses it?" below
+  the AI usage map.
 - UI: results → **Dependencies** tab → *Graph* (the default when a lockfile
   records relations) draws package → package arrows from the lockfile, laid
   out by depth (longest path, so every arrow runs left to right); click a
@@ -45,6 +48,8 @@ proves it. The edge rules are in
 - `src/aibom/graph.py`: projection into nodes and edges, plus visibility rules
 - `src/aibom/change_graph.py`: one map for two revisions; joins the inventory,
   `capability.py`, the agent security report and `aibom-mcp.json`
+- `src/aibom/affected.py`: that map for one revision plus `file -names-> component` and
+  `file -imports-> package`, searched from the used end to the using end
 - `src/aibom/export/cyclonedx.py` (`_dependencies`), `src/aibom/report/html.py` (`_graph_section`)
 - `web/app.js`: `renderGraph`, `edgeStyle`, `connectionsHtml`, and for Compare
   `renderChangeGraph`, `changeDetail`, `withoutCycles`
@@ -102,6 +107,8 @@ graph is built.
 | `python scripts/verify_ui.py --fixture vulnerable-ai-app` | the real browser draws directed edges, a legend, and the Connections panel, with no console errors |
 | `pytest tests/test_change_graph.py` | agent → model / tool / identity with both sides' evidence; cycles end; nothing unread counts as removed |
 | `python scripts/verify_ui.py --fixture demos` (`change-graph`) | by keyboard from an agent to its model, tool and identity and their source links; a mark per change besides color; a cycle does not spread the map |
+| `pytest tests/test_affected.py` | the four starts, versions, assumed and unknown users, cycles, and both limits |
+| `python scripts/verify_ui.py --fixture demos` (`affected`) | the table has the API's items and steps; a limit is shown; no sideways scrolling at 390 px |
 | `python scripts/verify_ui.py --fixture demos` | the sample, privilege-drift, MCP and Compare demos each draw a non-empty map whose edges all carry evidence |
 
 ## Expected results
@@ -154,8 +161,12 @@ counts, the panel text, and console errors).
   `test_prompt_tool_bindings_cite_the_agent_constructor` fail.
 - Map of two revisions: something known only through an agent (its identity)
   is cited in another file than the agent, so a broken agent file made it look
-  removed. `_Fact.through` holds the agent's place; held by
+  removed. `Fact.through` holds the agent's place; held by
   `test_a_file_that_cannot_be_analyzed_makes_nothing_added_or_removed`.
+- Search for users: a model is one component however many files call it, so going from an
+  SDK to the model and on to all its users claimed files that use another SDK.
+  `_in_files_of` keeps the uses in files that import the SDK; held by
+  `test_a_model_used_through_another_sdk_does_not_carry_the_search_over`.
 - The service `openai` and the package `openai` share a label. Read the type
   shown in the panel.
 
@@ -170,6 +181,7 @@ counts, the panel text, and console errors).
     "src/aibom/tools.py",
     "src/aibom/graph.py",
     "src/aibom/change_graph.py",
+    "src/aibom/affected.py",
     "src/aibom/inventory.py",
     "src/aibom/models/entities.py",
     "src/aibom/export/cyclonedx.py",
@@ -186,11 +198,20 @@ counts, the panel text, and console errors).
     "tests/test_linking.py",
     "tests/test_graph.py",
     "tests/test_change_graph.py",
+    "tests/test_affected.py",
     "tests/test_lockfiles.py",
     "tests/test_js_lockfiles.py",
     "tests/test_dependencies.py"
   ],
   "smoke": [
+    {
+      "name": "users of a model, cut at one step",
+      "cmd": ["{py}", "-m", "aibom.cli", "affected", "examples/change-graph/baseline",
+              "--from", "model:gpt-4.1-mini", "--max-depth", "1", "-o", "{out}/affected.json"],
+      "expect_exit": 0,
+      "expect_output": "Stopped at the limit of 1 steps",
+      "expect_files": ["{out}/affected.json"]
+    },
     {
       "name": "scan locked-ai-app to CycloneDX",
       "cmd": ["{py}", "-m", "aibom.cli", "scan", "tests/fixtures/locked-ai-app", "-q",

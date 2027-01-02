@@ -487,6 +487,40 @@ these files the map says that they are not known. The bundled
 `examples/change-graph` has a changed model, tool, identity and MCP tool, and two agents
 that hand over to each other.
 
+### What uses a model, an MCP server, an SDK or a dataset
+
+`aibom affected` reads the map backwards: which agents, prompts, tools and files depend on
+a component, directly or through something else. Without `--from` it lists the starts.
+
+```bash
+aibom affected examples/change-graph/baseline
+aibom affected examples/change-graph/baseline --from model:gpt-4.1-mini -o affected.json
+aibom affected . --from sdk:transformers@4.40.0
+aibom affected . --from model:acme/small@main --max-depth 3
+```
+
+The second command finds the agent `billing`, which uses the model, and the agent
+`support`, which hands over to it. Every item is listed once, with one path back to the
+start and the file and line of each step; a proven path is preferred to a shorter assumed
+one.
+
+- **`direct`** is one step from the start; `counts` and `by_type` count each item once.
+- **`certain: false`** ("possible") means a step rests on an `assumption`, which is stated:
+  a call that names no version, a branch that may point to the commit, two things that are
+  only in one file, or a training dataset that only the publisher of a model names
+  (known only if the web app looked the models up online; this command stays offline).
+- **`truncated`** says which limit ended the search (`--max-depth`, default 10;
+  `--max-items`, default 200) and how many users were seen and not listed.
+- **`not_known`** lists agents and calls that could use the start, but whose model, tools
+  or handoffs cannot be read from the code; **`incomplete`** lists files not analyzed.
+- `complete` is true only if all three are empty. Only then does an empty result mean that
+  no use is in the code.
+
+The exit code is 0 for an answer, also an empty or limited one, and 2 for a start that is
+not in the scan. In the web app it is "What uses it?" below the AI usage map; the API is
+`GET /api/results/{result_id}/affected?start=model:gpt-4o&max_depth=10&max_items=200`, and
+a scan lists its starts in `usage_starts`.
+
 ### Scanning again after a change
 
 With `--cache-dir`, a scan keeps what it found and analyzes only what changed the
