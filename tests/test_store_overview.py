@@ -292,23 +292,6 @@ def test_the_pages_and_their_policy(client: TestClient) -> None:
         assert answer.headers["x-frame-options"] == "DENY"
 
 
-def test_the_page_may_load_its_own_fonts_and_nothing_else_new(client: TestClient) -> None:
-    policy = client.get("/").headers["content-security-policy"]
-    rules = dict(rule.strip().split(" ", 1) for rule in policy.split(";") if rule.strip())
-    assert rules["font-src"] == "'self'"
-    assert rules["default-src"] == "'none'"
-    assert not [word for word in policy.split() if "*" in word or "http" in word or "data:" in word]
-    assert 'href="/fonts.css"' in client.get("/").text
-    for name in ("Geist-Variable.woff2", "GeistMono-Variable.woff2"):
-        assert f'url("fonts/{name}")' in client.get("/fonts.css").text
-        font = client.get(f"/fonts/{name}")
-        assert font.status_code == 200 and font.headers["content-type"] == "font/woff2"
-        assert font.content[:4] == b"wOF2"
-    # Named files, not a folder.
-    for path in ("/fonts/", "/fonts/LICENSE-Geist.txt", "/fonts/..%2Findex.html", "/app.js"):
-        assert client.get(path).status_code == 404, path
-
-
 def test_the_data_of_the_page(client: TestClient, site: Site) -> None:
     row = client.get("/api/assets", params={"q": "org/x"}).json()["assets"][0]
     detail = client.get(f"/api/projects/shop/assets/{row['asset_id']}").json()

@@ -68,8 +68,8 @@ Visible words on the page at 1280 px, before and after: Analyze 369 → 71, Secu
 drift 252 → 62, demo result 652 → 250, usage map 720 → 178, findings 708 → 249,
 dependencies 667 → 138. The technical text moved to [web-ui.md](web-ui.md).
 
-The store's dashboard loads the same two font files from its own server. Its content
-policy allows that with `font-src 'self'` and still allows no other host.
+Not changed: the store's dashboard uses the system's fonts, because its content policy
+allows no font files. Loading Geist there needs `font-src 'self'`.
 
 Files: `web/index.html`, `web/app.css`, `web/fonts.css`, `web/app.js`, `web/favicon.svg`,
 `web/fonts/`, `src/aibom/source_changes.py`, `src/aibom/server/app.py`,
