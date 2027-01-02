@@ -149,6 +149,8 @@ class ToolBinding(BaseModel):
     tool_approvals: dict[str, str | None] = Field(default_factory=dict)
     capabilities: list[ToolCapability] = Field(default_factory=list)
     ingestions: list[ToolIngestion] = Field(default_factory=list)
+    model_refs: list[str] = Field(default_factory=list)
+    model_stated: bool = Field(default=False, description="The constructor has a model argument.")
 
 
 class AgentRecord(BaseModel):

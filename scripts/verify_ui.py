@@ -169,6 +169,7 @@ _ENUM_KEYS = frozenset({
     "usage", "change_type", "bomFormat", "specVersion", "edge_type", "reachable",
     "strength", "privileged", "impact", "confidence_level", "lifecycle", "match",
     "severity_rule", "operation_class", "effect", "decision", "mode", "level",
+    "change",
 })
 
 
@@ -357,12 +358,108 @@ def _tool_change_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any]
     return checks, failures
 
 
+def _change_graph_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any], list[str]]:
+    """One map for two revisions: from an agent to its model, tool and identity and their
+    evidence, marks besides color, a cycle that ends, and no markup from names."""
+    from aibom.agent_security.analyzer import analyze
+    from aibom.change_graph import Revision, compare_graphs
+    from aibom.mcp_manifest import DEFAULT_MCP_MANIFEST, find_mcp_manifest
+    from aibom.service import run_scan
+
+    def revision(name: str) -> Any:
+        root = ROOT / "examples" / "change-graph" / name
+        scan = run_scan(root)
+        return Revision(scan=scan, agents=analyze(root, scan.inventory),
+                        mcp=find_mcp_manifest(root, DEFAULT_MCP_MANIFEST))
+
+    marks = {"added": "+", "removed": "\u2212", "changed": "\u0394", "unconfirmed": "?"}
+    checks: dict[str, Any] = {}
+    failures: list[str] = []
+    page.set_viewport_size({"width": 1400, "height": 1000})
+    base = revision("baseline")
+    for name, tainted in (("candidate", 0), ("unreadable", 0), ("candidate", 1)):
+        graph = compare_graphs(base, revision(name)).model_dump(mode="json")
+        templates = {side: f"https://forge.example/{side}/{{path}}#L{{line}}"
+                     for side in ("baseline", "candidate")}
+        graph["source_url_templates"] = templates
+        loop = next(n for n in graph["nodes"] if n["type"] == "agent")
+        graph["edges"].append({**graph["edges"][0], "id": "rel:self", "type": "delegates_to",
+                               "source": loop["id"], "target": loop["id"], "change": "added"})
+        sent = _taint(graph) if tainted else graph
+
+        def fulfill(route: Any, *, sent: Any = sent) -> None:
+            response = route.fetch()
+            route.fulfill(response=response, json={**response.json(), "change_graph": sent})
+
+        page.route("**/api/diff/demo*", fulfill)
+        page.goto(f"http://127.0.0.1:{port}/#compare")
+        page.locator("#compareDemoPy").click()
+        page.wait_for_selector("#graphChanges", timeout=10_000)
+        page.unroute("**/api/diff/demo*")
+        label = f"{name}" + (" tainted" if tainted else "")
+        agent = page.locator("#compareDepGraph .node[aria-label*='support']").first
+        if tainted:
+            agent.locator("circle").dispatch_event("click")
+            page.locator("#graphChanges [data-select]").first.click()
+            if page.locator("[data-pwned]").count():
+                failures.append(f"change graph {label}: repository data rendered as markup")
+            continue
+        drawn = {kind: page.locator(f"#compareDepGraph .c-{kind} > .change-mark")
+                 .all_text_contents() for kind in marks}
+        wanted = {kind: sum(n["change"] == kind for n in graph["nodes"]) for kind in marks}
+        for kind, mark in marks.items():
+            if drawn[kind] != [mark] * wanted[kind]:
+                failures.append(f"change graph {label}: {kind} nodes marked {drawn[kind]}")
+        edge_marks = page.locator("#compareDepGraph .edge-mark").count()
+        if edge_marks != sum(e["change"] != "unchanged" for e in graph["edges"]):
+            failures.append(f"change graph {label}: {edge_marks} relations are marked")
+        rows = page.locator("#graphChanges tbody tr").all_inner_texts()
+        width = page.evaluate("() => document.getElementById('compareDepGraph')._W")
+        if width > 1400:
+            failures.append(f"change graph {label}: the cycle spread the map to {width}px")
+        # By keyboard: the agent, then each thing it is connected to, then that one's evidence.
+        reached = {}
+        for kind in ("model", "tool", "identity"):
+            agent.focus()
+            page.keyboard.press("Enter")
+            near = page.locator("#compareDepDetail li", has_text=f"({kind})").first
+            near.locator("button[data-near]").first.focus()
+            page.keyboard.press("Enter")
+            panel = page.locator("#compareDepDetail")
+            reached[kind] = {
+                "title": panel.locator(".dt-type").inner_text(),
+                "link": panel.locator("a.src").first.get_attribute("href"),
+                "focused": page.evaluate("() => document.activeElement.getAttribute('aria-label')"),
+            }
+            if (not reached[kind]["title"].lower().startswith(kind)
+                    or "https://forge.example/" not in str(reached[kind]["link"])
+                    or f", {kind}" not in str(reached[kind]["focused"])):
+                failures.append(f"change graph {label}: {kind} not reached: {reached[kind]}")
+        agent.locator("circle").click()
+        page.locator("#compareDepStages").scroll_into_view_if_needed()
+        page.locator("#compareDepGraph").locator("xpath=ancestor::div[contains(@class,"
+                                                 "'graphgrid')]").screenshot(
+            path=str(out / f"ui-{DEMOS}-change-graph-{name}.png"))
+        page.locator("#compareDepChanges").screenshot(
+            path=str(out / f"ui-{DEMOS}-change-graph-{name}-rows.png"))
+        stages = {}
+        for stage, side in (("before", "before"), ("after", "after"), ("changes", None)):
+            page.locator(f"[data-change-stage={stage}]").click()
+            stages[stage] = page.locator("#compareDepGraph .node").count()
+            if side and stages[stage] != sum(n[side] is not None for n in graph["nodes"]):
+                failures.append(f"change graph {label}: {stage} shows {stages[stage]} nodes")
+        checks[label] = {"marks": drawn, "rows": len(rows), "reached": reached, "stages": stages,
+                         "width": width, "status": page.locator("#compareDepStatus").inner_text()}
+        page.goto("about:blank")
+    return checks, failures
+
+
 def _graph_checks(page: Any, host: str, legend: str, detail: str) -> dict[str, Any]:
     """Count nodes/edges/arrows in one graph and read the best-connected node's panel."""
     checks: dict[str, Any] = {
         "nodes": page.locator(f"#{host} .node").count(),
-        "edges": page.locator(f"#{host} line.edge").count(),
-        "edges_with_arrow": page.locator(f"#{host} line.edge[marker-end]").count(),
+        "edges": page.locator(f"#{host} .edge").count(),
+        "edges_with_arrow": page.locator(f"#{host} .edge[marker-end]").count(),
         "edges_with_evidence": page.evaluate(
             "(h) => (document.getElementById(h)._links || [])"
             ".filter(l => l.evidence && l.evidence.length).length",
@@ -459,6 +556,9 @@ def run_demos(out: Path) -> int:
             failures += problems
             checks, problems = _tool_change_checks(page, port, out)
             report["checks"]["tool-changes"] = checks
+            failures += problems
+            checks, problems = _change_graph_checks(page, port, out)
+            report["checks"]["change-graph"] = checks
             failures += problems
             checks, problems = _injection_checks(page, port)
             report["checks"]["injection"] = checks

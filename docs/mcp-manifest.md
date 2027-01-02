@@ -113,4 +113,5 @@ they can hold confidential text or instructions. Open the manifest at the place 
   write the same rule are a change. Whether more or less is accepted is known for
   properties, `required`, `type`, `enum` and limits; the rest is "changed".
 - A renamed server or tool is one removed and one added.
-- The servers are not yet connected to the agents that use them.
+- A server is joined to the agents that use it by its name, and only in the
+  [map of the Compare view](usage.md#one-map-for-both-revisions).

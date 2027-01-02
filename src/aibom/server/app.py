@@ -28,6 +28,7 @@ from aibom.agent_security.models import AgentSecurityReport
 from aibom.agent_security.safeio import InputError
 from aibom.agent_security.scenario import SCENARIOS, run_scenario, scenario_root
 from aibom.capability_drift import compare_capabilities
+from aibom.change_graph import Revision, compare_graphs
 from aibom.compliance.minimum_elements import evaluate_cyclonedx
 from aibom.demo import (
     crossfile_drift_demo_paths,
@@ -424,6 +425,10 @@ def create_app() -> FastAPI:
             baseline, candidate, base_agents, head_agents
         )
         payload["mcp"] = _mcp_payload(base_mcp, head_mcp)
+        payload["change_graph"] = compare_graphs(
+            Revision(scan=baseline, agents=base_agents, mcp=base_mcp),
+            Revision(scan=candidate, agents=head_agents, mcp=head_mcp),
+        ).model_dump(mode="json")
         return payload
 
     @app.post("/api/diff/demo")
@@ -466,6 +471,9 @@ def create_app() -> FastAPI:
         (old, old_agents), (new, new_agents) = sides
         payload = _to_drift_payload(old, new)
         payload["capabilities"] = _capability_payload(old, new, old_agents, new_agents)
+        payload["change_graph"] = compare_graphs(
+            Revision(scan=old, agents=old_agents), Revision(scan=new, agents=new_agents)
+        ).model_dump(mode="json")
         return payload
 
     @app.post("/api/sarif")

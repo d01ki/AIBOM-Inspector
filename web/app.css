@@ -303,7 +303,22 @@ a.src:hover code { text-decoration: underline; }
 .node:focus { outline: none; }
 .node:focus circle, .node.is-selected circle { stroke: var(--accent); stroke-width: 4; }
 .node.is-hit circle { stroke: var(--med); stroke-width: 4; }
-.edge { stroke-opacity: .55; stroke-width: 1.4; }
+.edge { stroke-opacity: .55; stroke-width: 1.4; fill: none; }
+/* What changed between two revisions: a mark and a line style, never color alone. */
+.change-mark { font: 700 13px var(--mono); text-anchor: middle; dominant-baseline: central;
+  pointer-events: none; }
+.node .change-mark { fill: #fff; stroke: none; }
+.edge-mark { fill: var(--fg); stroke: var(--surface); stroke-width: 4; paint-order: stroke; }
+.edge.c-added, .edge.c-changed { stroke-width: 2.8; }
+.edge.c-removed { stroke-width: 1.4; }
+.node.c-added circle, .node.c-changed circle { stroke: var(--fg); stroke-width: 2.5; }
+.node.c-removed circle { stroke: var(--fg); stroke-width: 2; stroke-dasharray: 4 3; }
+.node.c-removed text:not(.change-mark) { text-decoration: line-through; }
+.node.c-unconfirmed circle { stroke: var(--fg); stroke-width: 2; stroke-dasharray: 1.5 3; }
+#compareDepDetail { max-height: 70vh; overflow: auto; }
+.change-word { display: inline-block; padding: 1px 7px; border: 1px solid var(--border);
+  border-radius: 6px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.detail .dt-links .link { text-align: left; overflow-wrap: anywhere; }
 .empty-graph { padding: 28px 18px; color: var(--muted); font-size: 15px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; color: var(--muted);
   font-size: 14px; }

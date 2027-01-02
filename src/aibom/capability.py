@@ -135,6 +135,9 @@ class ToolProfile(BaseModel):
     )
     capabilities: list[Capability] = Field(default_factory=list)
     evidence: list[SecEvidence] = Field(default_factory=list)
+    tool_id: str | None = Field(
+        default=None, exclude=True, description="Inventory id; for aibom.change_graph."
+    )
 
     def effects(self) -> set[Effect]:
         return {item.effect for item in self.capabilities}
@@ -164,6 +167,11 @@ class AgentProfile(BaseModel):
     tools: list[ToolProfile] = Field(default_factory=list)
     gaps: list[Gap] = Field(default_factory=list)
     evidence: list[SecEvidence] = Field(default_factory=list)
+    # For aibom.change_graph; not part of the report.
+    record_id: str | None = Field(default=None, exclude=True)
+    prompt_ids: list[str] = Field(default_factory=list, exclude=True)
+    models: list[str] = Field(default_factory=list, exclude=True)
+    model_unresolved: bool = Field(default=False, exclude=True)
 
 
 #: The detectors' kinds.  A browser or desktop that the model operates does
@@ -274,11 +282,17 @@ class _Builder:
             symbol=None if symbol.startswith("<") else symbol,
             name=None if symbol.startswith("<") and named == symbol else named,
             evidence=agent.evidence,
+            record_id=agent.id,
+            prompt_ids=[prompt.id for prompt in prompts],
         )
+        if agent.binding is not None:
+            profile.models = agent.binding.model_refs
+            profile.model_unresolved = agent.binding.model_stated and not profile.models
         tools: dict[tuple[str, str], ToolProfile] = {}
         for tool_id in agent.tool_ids:
             tool = self._tool(tools, self.names.get(tool_id, tool_id), "direct")
             self._add_operations(tool, tool_id, agent)
+            tool.tool_id = tool_id if tool_id in self.tools else None
         for connection in self.report.mcp_connections:
             if connection.client_kind != "agent" or connection.client_ref != agent.id:
                 continue
@@ -288,6 +302,7 @@ class _Builder:
                 tool.evidence = connection.evidence
                 self._add_operations(tool, tool_id, agent)
                 if tool_id in self.tools:
+                    tool.tool_id = tool_id
                     tool.capabilities.extend(_from_inventory(self.tools[tool_id].capabilities))
         for source in [agent.binding] if agent.binding is not None else prompts:
             self._add_binding(tools, source, agent.evidence)
@@ -340,6 +355,8 @@ class _Builder:
             file=file,
             tools=list(tools.values()),
             evidence=evidence,
+            prompt_ids=[prompt.id for prompt in prompts],
+            models=sorted({name for prompt in prompts for name in prompt.model_refs}),
         )
         self._add_gap(profile, prompts)
         return profile
@@ -379,7 +396,8 @@ class _Builder:
             if new:
                 tool.resolved = bool(own) or name in defined
             if len(defined.get(name, [])) == 1:
-                tool.evidence = _evidence(defined[name][0].source_evidence[:1])
+                tool.evidence = as_security_evidence(defined[name][0].source_evidence[:1])
+                tool.tool_id = tool.tool_id or defined[name][0].id
             tool.approval = tool.approval or prompt.tool_approvals.get(name)
             tool.capabilities.extend(_from_inventory(own))
         for name, approval in prompt.tool_approvals.items():
@@ -396,7 +414,7 @@ class _Builder:
                     operation=page.operation,
                     severity="low",
                     basis=SourceType.OBSERVED_STATIC.value,
-                    evidence=_evidence(page.source_evidence),
+                    evidence=as_security_evidence(page.source_evidence),
                 )
             )
 
@@ -462,7 +480,7 @@ class _Builder:
             profile = found.setdefault(
                 file, AgentProfile(kind="mcp_server", label=file, file=file, name=file)
             )
-            evidence = _evidence(entity.source_evidence)
+            evidence = as_security_evidence(entity.source_evidence)
             tool = ToolProfile(
                 name=entity.tool_name,
                 via="mcp",
@@ -484,7 +502,7 @@ def _from_inventory(items: list[ToolCapability]) -> list[Capability]:
             severity=item.severity,
             basis=SourceType.OBSERVED_STATIC.value,
             controlled_parameters=item.controlled_parameters,
-            evidence=_evidence(item.source_evidence),
+            evidence=as_security_evidence(item.source_evidence),
         )
         for item in items
         for effect in _SDK_EFFECTS.get(
@@ -512,7 +530,7 @@ def _mcp_approval(connection: McpConnectionRecord, tool_id: str) -> str | None:
     )
 
 
-def _evidence(items: list[Evidence]) -> list[SecEvidence]:
+def as_security_evidence(items: list[Evidence]) -> list[SecEvidence]:
     return [SecEvidence(file=item.file, line=item.line_start, kind=item.kind) for item in items]
 
 

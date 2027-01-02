@@ -466,6 +466,27 @@ the same table under "What agents can do".
 compare recorded MCP servers: tools, descriptions, schemas and permissions. The format,
 and how a server that did not answer is recorded: [MCP manifest](mcp-manifest.md).
 
+### One map for both revisions
+
+The Compare view draws both revisions in one map, and `POST /api/diff` returns it as
+`change_graph`. Select an agent to go to its model, tools and identity, and from there to
+the file and line in each revision; on GitHub and similar hosts these are links to that
+commit. The buttons show both revisions, the changes only, or one revision.
+
+| Mark | `change` | Meaning |
+|---|---|---|
+| `+` | `added` | only the candidate has it, and the baseline was read |
+| `−` | `removed` | only the baseline has it, and the candidate was read |
+| `Δ` | `changed` | both have it, with the differences under `changes` |
+| `?` | `unconfirmed` | one side could not be read; `reason` says what |
+
+The same changes are listed as a table below the map. Each node and relation has
+`before` and `after` with up to 20 places of evidence and their total number. An identity
+comes from `aibom-identity.yaml` and recorded MCP tools from `aibom-mcp.json`; without
+these files the map says that they are not known. The bundled
+`examples/change-graph` has a changed model, tool, identity and MCP tool, and two agents
+that hand over to each other.
+
 ### Scanning again after a change
 
 With `--cache-dir`, a scan keeps what it found and analyzes only what changed the

@@ -62,6 +62,21 @@ an AI package, so a large lockfile does not flood the map; edges are drawn only
 between drawn nodes. Not linked yet: `bun.lock` / `bun.lockb`,
 PHP/Ruby imports, and models whose ID is chosen at run time.
 
+`change_graph.compare_graphs` lays two revisions over each other for `/api/diff` and
+the Compare view. It adds agents and what they use, from the analyses that know it:
+
+| Edge | Source | Evidence |
+|---|---|---|
+| `agent -uses_model/uses_prompt/invokes-> ...` | `capability.py` | the agent's constructor or the model call |
+| `agent/mcp server -runs_as-> identity` | `aibom-identity.yaml` | the manifest; a declaration, not a check |
+| `agent -connects_to-> mcp server` | `agent_security/mcp.py` | the constructor and the client |
+| `agent -delegates_to-> agent` | `agent_security/analyzer.py` | the handoff or agent-as-tool entry |
+| `recorded tool -served_by-> mcp server` | `aibom-mcp.json` | the place in the manifest |
+
+What changed inside an agent or a recorded tool is taken from `capability_drift.py` and
+`mcp_manifest.py`, not judged again. The result is a flat list: nothing walks along the
+relations, and the map's layout leaves out the links that close a cycle.
+
 ## Identity
 
 `identity.assign_ids` runs once, after every collector and resolver. `Entity.id`

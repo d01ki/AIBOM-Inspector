@@ -150,7 +150,7 @@ def _version_id(entity: Entity) -> str | None:
         if (
             entity.content_hash is None
             or entity.value_resolution is ValueResolution.UNRESOLVED
-            or _is_line_hash(entity)
+            or is_line_hash(entity)
         ):
             return None
         content = {"content_hash": entity.content_hash}
@@ -161,7 +161,7 @@ def _version_id(entity: Entity) -> str | None:
     return "version:" + _digest((entity.asset_id or "", _canonical(content)))
 
 
-def _is_line_hash(prompt: Prompt) -> bool:
+def is_line_hash(prompt: Prompt) -> bool:
     """The pattern layer hashes the matched line, not the prompt text.
 
     The line `SYSTEM_PROMPT = \"\"\"` or `content=load()` stays the same while the

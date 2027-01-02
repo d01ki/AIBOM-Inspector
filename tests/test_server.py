@@ -437,6 +437,23 @@ def test_repository_compare_includes_recorded_mcp_servers(tmp_path: Path) -> Non
     assert str(tmp_path) not in failed["reason"]
 
 
+def test_repository_compare_has_one_map_for_both_revisions(tmp_path: Path) -> None:
+    example = PRIV.parent / "change-graph"
+    body = _compare_examples(example / "candidate", example / "baseline")
+    graph = body["change_graph"]
+    assert graph["status"] == "changed"
+    assert {n["type"] for n in graph["nodes"]} >= {"agent", "model", "tool", "identity"}
+    assert set(graph["source_url_templates"]) == {"baseline", "candidate"}
+    assert str(example) not in json.dumps(graph)
+    # Each revision's own map stays as it was.
+    assert {n["type"] for n in body["candidate"]["graph"]["nodes"]}.isdisjoint({"identity"})
+    (tmp_path / "aibom-identity.yaml").write_text("agents: 3\n", encoding="utf-8")
+    (tmp_path / "aibom-mcp.json").write_text("{", encoding="utf-8")
+    graph = _compare_examples(tmp_path, example / "baseline")["change_graph"]
+    agents = [n for n in graph["nodes"] if n["type"] == "agent"]
+    assert agents and {n["change"] for n in agents} == {"unconfirmed"}
+
+
 def test_a_broken_manifest_is_not_reported_as_no_capability_change(tmp_path: Path) -> None:
     (tmp_path / "aibom-identity.yaml").write_text("agents: 3\n", encoding="utf-8")
 

@@ -62,6 +62,7 @@ from aibom.agent_security.operations import detect_operations, hazard_for_action
 from aibom.agent_security.registry import AgentRegistry, load_registry, normalize
 from aibom.collectors.repo import RepoCollector
 from aibom.detectors.project import ProjectIndex
+from aibom.detectors.python.common import argument_node
 from aibom.detectors.python.parser import (
     FunctionInfo,
     PythonModule,
@@ -507,6 +508,8 @@ class _Builder:
                 tool_approvals=binding.tool_approvals,
                 capabilities=binding.capabilities,
                 ingestions=binding.ingestions,
+                model_refs=binding.model_refs,
+                model_stated=argument_node(site.call, ("model",)) is not None,
             ),
             mcp_tool_ids=mcp_tool_ids,
             external_input=self._external_input(site),

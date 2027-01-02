@@ -312,6 +312,18 @@ their limits above apply. In addition:
 - Effective permissions and executions are never checked; those fields exist so that
   they are not mistaken for the policy evaluation.
 
+## Map of two revisions
+
+- Agents, identities and MCP servers are in the map of the Compare view and in
+  `change_graph` of `/api/diff`. The map of a single scan, the HTML report and the CLI
+  do not have them.
+- Handoffs, identities and MCP connections are known for the OpenAI Agents SDK in Python.
+  For TypeScript and plain model calls the map shows the model, prompts and tools.
+- A prompt has no name, so it is matched by its order in the file, as in the other
+  comparisons. A tool or server that moved to another file is one removed and one added.
+- An identity manifest is cited as a file, without a line. Recorded MCP tools are joined
+  to a server by the name that the code gives it.
+
 ## Confidential text in reports
 
 Redaction works on patterns. It can miss a credential in a form it does not know

@@ -14,24 +14,25 @@ from typing import Any
 from aibom.exposure import build_exposure_paths
 from aibom.impact import build_impact_paths
 from aibom.inventory import GRAPH_LOCKFILES, Inventory, dependencies_resolved
-from aibom.models.entities import Package, RelationshipType
+from aibom.models.entities import Entity, Package, RelationshipType
 from aibom.models.findings import Finding, Severity
 from aibom.policy import entity_in_production_scope, production_view
 
 
-def build_graph(inventory: Inventory, findings: list[Finding]) -> dict[str, Any]:
-    """Return ``{"nodes": [...], "edges": [...]}`` for the inventory."""
-    inventory = production_view(inventory)
+def worst_severities(findings: list[Finding]) -> dict[str, Severity]:
+    """The worst finding per entity id."""
     worst: dict[str, Severity] = {}
-    counts: dict[str, int] = {}
     for f in findings:
         if f.entity_id is None:
             continue
-        counts[f.entity_id] = counts.get(f.entity_id, 0) + 1
         current = worst.get(f.entity_id)
         if current is None or f.severity.rank > current.rank:
             worst[f.entity_id] = f.severity
+    return worst
 
+
+def drawn_entities(inventory: Inventory, with_finding: set[str]) -> list[Entity]:
+    """What the map shows of a production view."""
     # Keep the graph readable: a plain (non-AI) dependency appears only when
     # something is wrong with it or an AI package depends on it directly — one
     # hop, so a large lockfile does not flood the map. The full list lives in
@@ -47,16 +48,27 @@ def build_graph(inventory: Inventory, findings: list[Finding]) -> dict[str, Any]
         if r.relationship is RelationshipType.DEPENDS_ON and r.source_id in ai_packages
     }
 
-    nodes: list[dict[str, Any]] = []
-    for e in inventory.entities:
-        sev = worst.get(e.id)
-        if (
-            e.type.value == "package"
-            and e.id not in ai_packages
-            and sev is None
-            and e.id not in pulled_in
-        ):
+    drawn = ai_packages | pulled_in | with_finding
+    return [
+        e
+        for e in inventory.entities
+        if e.type.value != "package" or e.id in drawn
+    ]
+
+
+def build_graph(inventory: Inventory, findings: list[Finding]) -> dict[str, Any]:
+    """Return ``{"nodes": [...], "edges": [...]}`` for the inventory."""
+    inventory = production_view(inventory)
+    worst = worst_severities(findings)
+    counts: dict[str, int] = {}
+    for f in findings:
+        if f.entity_id is None:
             continue
+        counts[f.entity_id] = counts.get(f.entity_id, 0) + 1
+
+    nodes: list[dict[str, Any]] = []
+    for e in drawn_entities(inventory, set(worst)):
+        sev = worst.get(e.id)
         location = e.source_evidence[0].location() if e.source_evidence else None
         nodes.append(
             {

@@ -24,7 +24,8 @@ proves it. The edge rules are in
   package for its version, scope and the lockfile line of each edge. *Table*
   lists the same packages. The **AI usage map** tab shows the AI components.
   The privilege-drift and MCP demos draw a *Dependency map* that follows the
-  Baseline / Candidate / Fixed toggle; the Compare demo draws the candidate's.
+  Baseline / Candidate / Fixed toggle. Compare draws both revisions in one map
+  (`/api/diff` → `change_graph`), with agents, their identity and MCP servers.
 - Demo: the bundled sample (`tests/fixtures/impact-demo`) ships a real
   `uv.lock` (generated with `uv lock` for its three pins), so *Try the bundled
   sample* shows a 44-package graph with 77 lockfile-cited edges offline.
@@ -42,8 +43,11 @@ proves it. The edge rules are in
 - `src/aibom/tools.py` (`link_tools`): `prompt -invokes-> tool`, citing the agent constructor
 - `src/aibom/collectors/repo.py` (`_link_intra_file`): prompt→model and agent co-location
 - `src/aibom/graph.py`: projection into nodes and edges, plus visibility rules
+- `src/aibom/change_graph.py`: one map for two revisions; joins the inventory,
+  `capability.py`, the agent security report and `aibom-mcp.json`
 - `src/aibom/export/cyclonedx.py` (`_dependencies`), `src/aibom/report/html.py` (`_graph_section`)
-- `web/index.html`: `renderGraph`, `edgeStyle`, `connectionsHtml`
+- `web/app.js`: `renderGraph`, `edgeStyle`, `connectionsHtml`, and for Compare
+  `renderChangeGraph`, `changeDetail`, `withoutCycles`
 
 ## Depends on
 
@@ -69,6 +73,9 @@ graph is built.
 - Malformed lockfile JSON or TOML: the file is skipped and the scan still
   succeeds (`OSError`/`ValueError` are swallowed per file). The block-YAML
   reader never raises; lines outside its subset are skipped.
+- In the map of two revisions, what one side lacks is `unconfirmed` and not
+  added or removed if a file, a tool list, an identity manifest or a recorded
+  MCP server could not be read there.
 - A requirement on something the lock did not resolve (`php`, an uninstalled
   extra, a package from another lockfile): no edge.
 - A file that is unreadable or larger than 1 MB is not linked. The linker
@@ -93,6 +100,8 @@ graph is built.
 | `pytest tests/test_dependency_edges.py tests/test_linking.py tests/test_graph.py tests/test_lockfiles.py tests/test_dependencies.py` | edge rules, negatives, graph visibility, report arrows |
 | smoke `scan` of `locked-ai-app` with `-c` | CycloneDX `dependsOn` is non-empty for locked packages |
 | `python scripts/verify_ui.py --fixture vulnerable-ai-app` | the real browser draws directed edges, a legend, and the Connections panel, with no console errors |
+| `pytest tests/test_change_graph.py` | agent → model / tool / identity with both sides' evidence; cycles end; nothing unread counts as removed |
+| `python scripts/verify_ui.py --fixture demos` (`change-graph`) | by keyboard from an agent to its model, tool and identity and their source links; a mark per change besides color; a cycle does not spread the map |
 | `python scripts/verify_ui.py --fixture demos` | the sample, privilege-drift, MCP and Compare demos each draw a non-empty map whose edges all carry evidence |
 
 ## Expected results
@@ -102,8 +111,8 @@ graph is built.
 - `vulnerable-ai-app`: `gpt-4o-mini -served_by-> openai` and `-depends_on->
   openai (package)` citing `app.py:8`. No `gpt-4o-mini → transformers`.
 - UI: `edges == edges_with_arrow`, a non-empty legend, and no console errors.
-- Demos: sample 5 nodes / 5 edges, privilege drift 7 / 6, MCP 8 / 6 (only the
-  unused `openai-agents` is unlinked), Compare 5 / 5.
+- Demos: sample 28 nodes / 46 edges, privilege drift 7 / 6, MCP 7 / 6 (only the
+  unused `openai-agents` is unlinked), Compare 6 / 8.
 
 ## Evidence
 
@@ -143,6 +152,10 @@ counts, the panel text, and console errors).
   name rather than its source path is not linked to its launcher.
 - A new edge rule that forgets `source_evidence`: the demo UI check and
   `test_prompt_tool_bindings_cite_the_agent_constructor` fail.
+- Map of two revisions: something known only through an agent (its identity)
+  is cited in another file than the agent, so a broken agent file made it look
+  removed. `_Fact.through` holds the agent's place; held by
+  `test_a_file_that_cannot_be_analyzed_makes_nothing_added_or_removed`.
 - The service `openai` and the package `openai` share a label. Read the type
   shown in the panel.
 
@@ -156,6 +169,7 @@ counts, the panel text, and console errors).
     "src/aibom/linking.py",
     "src/aibom/tools.py",
     "src/aibom/graph.py",
+    "src/aibom/change_graph.py",
     "src/aibom/inventory.py",
     "src/aibom/models/entities.py",
     "src/aibom/export/cyclonedx.py",
@@ -164,12 +178,14 @@ counts, the panel text, and console errors).
     "web/app.js",
     "tests/fixtures/locked-ai-app/*",
     "tests/fixtures/locked-js-app/**",
-    "tests/fixtures/impact-demo/*"
+    "tests/fixtures/impact-demo/*",
+    "examples/change-graph/**"
   ],
   "tests": [
     "tests/test_dependency_edges.py",
     "tests/test_linking.py",
     "tests/test_graph.py",
+    "tests/test_change_graph.py",
     "tests/test_lockfiles.py",
     "tests/test_js_lockfiles.py",
     "tests/test_dependencies.py"

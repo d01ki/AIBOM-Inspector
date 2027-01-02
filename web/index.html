@@ -538,14 +538,24 @@
           <thead><tr><th>Severity</th><th>Kind</th><th>Change</th><th>Evidence</th></tr></thead>
           <tbody></tbody>
         </table></div>
-        <h3 class="subhead" id="compareDepTitle">AI usage map · candidate</h3>
+        <h3 class="subhead" id="compareDepTitle">AI usage map · before and after</h3>
+        <p class="help" id="compareDepStatus"></p>
+        <div class="stage-toggle" role="group" aria-label="What the map shows" id="compareDepStages">
+          <span>Show:</span>
+          <button type="button" class="ghost" data-change-stage="both" aria-pressed="true">Both</button>
+          <button type="button" class="ghost" data-change-stage="changes" aria-pressed="false">Changes only</button>
+          <button type="button" class="ghost" data-change-stage="before" aria-pressed="false">Baseline</button>
+          <button type="button" class="ghost" data-change-stage="after" aria-pressed="false">Candidate</button>
+        </div>
         <div class="graphgrid dep-map">
           <div>
             <div id="compareDepGraph" class="graph-canvas dep-graph"></div>
+            <div class="legend" id="compareChangeLegend" aria-label="Change marks" hidden></div>
             <div class="legend" id="compareDepLegend" aria-label="Edge types" hidden></div>
           </div>
-          <div class="card detail dep-detail" id="compareDepDetail"></div>
+          <div class="card detail dep-detail" id="compareDepDetail" aria-live="polite"></div>
         </div>
+        <div id="compareDepChanges"></div>
       </div>
 
       <div class="compare-result" id="privResult" tabindex="-1" hidden>

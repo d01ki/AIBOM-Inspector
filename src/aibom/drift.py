@@ -705,7 +705,7 @@ def compare_boms(baseline: ScanResult, candidate: ScanResult) -> BomComparison:
     exposure and impact paths.  Packages count whether or not they are AI
     packages, because a changed dependency is a changed BOM.
     """
-    shared = _shared_names(baseline, candidate)
+    shared = shared_names(baseline, candidate)
     before = _component_signature(baseline, shared)
     after = _component_signature(candidate, shared)
     before_keys = {item[:2]: item for item in before}
@@ -724,7 +724,7 @@ def compare_boms(baseline: ScanResult, candidate: ScanResult) -> BomComparison:
     )
 
 
-def _shared_names(*results: ScanResult) -> set[tuple[str, str]]:
+def shared_names(*results: ScanResult) -> set[tuple[str, str]]:
     """Names that alone do not tell a component: two providers use them in one scan."""
     shared: set[tuple[str, str]] = set()
     for result in results:
@@ -736,7 +736,7 @@ def _shared_names(*results: ScanResult) -> set[tuple[str, str]]:
     return shared
 
 
-def _component_keys(
+def component_keys(
     result: ScanResult, shared: set[tuple[str, str]]
 ) -> dict[str, tuple[str, str]]:
     """(type, label) per entity id, the same for one component in both revisions."""
@@ -757,7 +757,7 @@ def _component_keys(
 def _component_signature(
     result: ScanResult, shared: set[tuple[str, str]]
 ) -> list[tuple[str, ...]]:
-    keys = _component_keys(result, shared)
+    keys = component_keys(result, shared)
     signature: set[tuple[str, ...]] = set()
     for entity in result.inventory.entities:
         if isinstance(entity, Prompt):
@@ -826,9 +826,9 @@ def _compare_entities(
     baseline: ScanResult,
     candidate: ScanResult,
 ) -> list[DriftChange]:
-    shared = _shared_names(baseline, candidate)
-    keys_baseline = _component_keys(baseline, shared)
-    keys_candidate = _component_keys(candidate, shared)
+    shared = shared_names(baseline, candidate)
+    keys_baseline = component_keys(baseline, shared)
+    keys_candidate = component_keys(candidate, shared)
     before = {
         keys_baseline[entity.id]: entity
         for entity in baseline.inventory.entities

@@ -95,7 +95,7 @@ def compare_capabilities(
     after = agent_capabilities(candidate, candidate_report)
     missed = unanalyzed_code(baseline), unanalyzed_code(candidate)
     changes: list[CapabilityChange] = []
-    for old, new in _match_agents(before, after):
+    for old, new in match_agents(before, after):
         changes.extend(_AgentDiff(old, new, *missed).run())
     changes = _without_server_copies(changes, before + after)
     changes.sort(key=lambda c: (-_LEVELS.index(c.severity), c.kind, c.agent, c.tool or "", c.id))
@@ -129,7 +129,7 @@ def compare_capabilities(
 # -- which agent is which ------------------------------------------------------------
 
 
-def _match_agents(
+def match_agents(
     before: list[AgentProfile], after: list[AgentProfile]
 ) -> list[tuple[AgentProfile | None, AgentProfile | None]]:
     """Pair agents by what the code calls them, then by what they can do.
@@ -221,10 +221,10 @@ class _AgentDiff:
         self.label = profile.label
 
     def run(self) -> list[CapabilityChange]:
-        if self.new is None and self.old and _missed(self.old.evidence, self.missed_after):
+        if self.new is None and self.old and missed_evidence(self.old.evidence, self.missed_after):
             self._whole_agent(self.old, "can no longer be read", "agent_file_unanalyzed")
             return self.changes
-        if self.old is None and self.new and _missed(self.new.evidence, self.missed_before):
+        if self.old is None and self.new and missed_evidence(self.new.evidence, self.missed_before):
             self._whole_agent(self.new, "could not be read in the baseline", "baseline_unanalyzed")
             return self.changes
         if self.old is not None and self.new is not None:
@@ -303,7 +303,7 @@ class _AgentDiff:
 
     def _gone(self, tool: ToolProfile) -> None:
         gap = self._gap(self.new, tool.via)
-        if gap or _missed(_all_evidence(tool), self.missed_after):
+        if gap or missed_evidence(_all_evidence(tool), self.missed_after):
             self._review(
                 tool,
                 None,
@@ -333,7 +333,7 @@ class _AgentDiff:
                 f"The agent is given '{tool.name}', but what it does could not be read. {approval}",
                 "tool_unresolved", "medium",
             )  # fmt: skip
-        elif gap or _missed(_all_evidence(tool), self.missed_before):
+        elif gap or missed_evidence(_all_evidence(tool), self.missed_before):
             self._review(
                 None, tool, "A tool is seen for the first time",
                 f"'{tool.name}' may have been there before: not everything could be read in "
@@ -377,8 +377,8 @@ class _AgentDiff:
         added = [item for item in new.capabilities if item.effect in gained]
         gone = [item for item in old.capabilities if item.effect in lost]
         sides = {"before": _lines(old.capabilities), "after": _lines(new.capabilities)}
-        if (gone and _missed(_cited(gone), self.missed_after)) or (
-            added and _missed(_cited(added), self.missed_before)
+        if (gone and missed_evidence(_cited(gone), self.missed_after)) or (
+            added and missed_evidence(_cited(added), self.missed_before)
         ):
             self._review(
                 old, new, "What a tool does cannot be compared",
@@ -429,8 +429,8 @@ class _AgentDiff:
             return
         sides = {"before": _lines(gone), "after": _lines(added)}
         evidence = {"before_evidence": _cited(gone), "after_evidence": _cited(added)}
-        if (gone and _missed(_cited(gone), self.missed_after)) or (
-            added and _missed(_cited(added), self.missed_before)
+        if (gone and missed_evidence(_cited(gone), self.missed_after)) or (
+            added and missed_evidence(_cited(added), self.missed_before)
         ):
             self._review(
                 old, new, "What a tool does cannot be compared",
@@ -732,7 +732,7 @@ def _listed(value: object) -> Iterable[object]:
     return value if isinstance(value, list) else []
 
 
-def _missed(evidence: list[SecEvidence], files: list[str]) -> bool:
+def missed_evidence(evidence: list[SecEvidence], files: list[str]) -> bool:
     """Whether a cited file is one that could not be analyzed, also after a move."""
     names = {PurePosixPath(file).name for file in files}
     return any(PurePosixPath(item.file).name in names for item in evidence)
