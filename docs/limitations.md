@@ -338,6 +338,15 @@ their limits above apply. In addition:
   that says so.
 - On the web server the answer comes from the kept scan, for 15 minutes by default.
 
+## Pull request summary
+
+- It shows what `aibom diff --capabilities --mcp-manifest` finds, so those limits apply.
+  Privilege drift (`--agent-privileges`) and [data flows](data-manifest.md) are not in it.
+- "Not known in the candidate" lists what the candidate has, whether or not it is new.
+- Evidence is given as `file:line`, not as a link.
+- Coverage counts files. A percentage that falls because files were added in a language
+  without path analysis is shown, but does not change the result.
+
 ## Data flows
 
 - The classification, approvals and records are what the project states. The tool checks

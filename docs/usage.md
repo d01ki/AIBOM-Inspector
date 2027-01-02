@@ -466,6 +466,12 @@ the same table under "What agents can do".
 compare recorded MCP servers: tools, descriptions, schemas and permissions. The format,
 and how a server that did not answer is recorded: [MCP manifest](mcp-manifest.md).
 
+### One summary for a pull request
+
+`aibom pr-summary base/ head/` puts components, paths, capabilities, MCP servers and
+analysis coverage into one Markdown text, with the full result as JSON (`-o`). It posts
+nothing; how a workflow can show it: [pull request summary](pr-summary.md).
+
 ### One map for both revisions
 
 The Compare view draws both revisions in one map, and `POST /api/diff` returns it as

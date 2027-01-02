@@ -14,7 +14,9 @@ and content, so a second one counts as new.
 
 - CLI: `aibom diff <baseline> <candidate> [--fail-on SEV] [--fail-on-incomplete] [-o drift.json]
   [--agent-privileges] [--capabilities]
-  [--mcp-manifest f]`, `aibom mcp-diff <before.json> <after.json>`, and `aibom demo` (the bundled 5-step talk demo).
+  [--mcp-manifest f]`, `aibom mcp-diff <before.json> <after.json>`,
+  `aibom pr-summary <baseline> <candidate> [-m f.md] [-o f.json]`
+  (see [pr-summary.md](../pr-summary.md)), and `aibom demo` (the bundled 5-step talk demo).
 - API: `POST /api/diff` (two refs of one repo), `POST /api/diff/demo`.
 - UI: the compare view and the hero demo buttons.
 
@@ -22,7 +24,8 @@ and content, so a second one counts as new.
 
 `src/aibom/drift.py`, `src/aibom/capability.py` (one form for what agents can do),
 `src/aibom/capability_drift.py`, `src/aibom/mcp_manifest.py` (recorded MCP servers, see
-[mcp-manifest.md](../mcp-manifest.md)), `src/aibom/demo.py`, the CLI `diff` and `demo` commands,
+[mcp-manifest.md](../mcp-manifest.md)), `src/aibom/pr_summary.py` (all of them in one
+Markdown text and JSON), `src/aibom/demo.py`, the CLI `diff` and `demo` commands,
 and the fixtures `tests/fixtures/xfile-*`, `impact-demo*`, and
 `examples/trust-boundary-drift`, `examples/capability-drift`,
 `examples/mcp-manifest`.
@@ -83,6 +86,8 @@ or another agent is still a new path. `potential` paths are capped at High.
 | `pytest tests/test_sdk_tools.py` | the SDK's own shell tool gates when it is added, not when it starts asking |
 | `pytest tests/test_capability_drift.py` | access, target and approval changes are separate; order is no change; missing evidence asks for a review |
 | `pytest tests/test_mcp_manifest.py` | key order and unordered arrays are no change, ordered ones are; a failed fetch removes nothing; texts and values stay out of the report |
+| `pytest tests/test_pr_summary.py` | same components, no change and not analyzed have their own words; repository text has no effect in Markdown; nothing is sent |
+| smoke: `pr-summary …` | the three answers on the examples; only the gate exits 1 |
 | smoke: `mcp-diff mcp-manifest/…` | changed, unavailable and reordered records exit 1, 0 and 0 |
 | smoke: `diff capability-drift/… --capabilities` | read to write gates, a tool list that cannot be read does not |
 | smoke: `diff xfile-py-baseline xfile-py-candidate --fail-on high` | the CLI gate fires (exit 1) |
@@ -116,6 +121,7 @@ up by name (`other_sdk_tools`).
     "src/aibom/capability.py",
     "src/aibom/capability_drift.py",
     "src/aibom/mcp_manifest.py",
+    "src/aibom/pr_summary.py",
     "src/aibom/demo.py",
     "src/aibom/cli.py",
     "tests/fixtures/xfile-*/**",
@@ -134,7 +140,8 @@ up by name (`other_sdk_tools`).
     "tests/test_injection_paths.py",
     "tests/test_sdk_tools.py",
     "tests/test_capability_drift.py",
-    "tests/test_mcp_manifest.py"
+    "tests/test_mcp_manifest.py",
+    "tests/test_pr_summary.py"
   ],
   "smoke": [
     {
@@ -159,6 +166,29 @@ up by name (`other_sdk_tools`).
       "expect_exit": 1,
       "expect_output": "access changed",
       "expect_files": ["{out}/capabilities.json"]
+    },
+    {
+      "name": "the summary names a change behind the same components",
+      "cmd": ["{py}", "-m", "aibom.cli", "pr-summary", "examples/capability-drift/baseline",
+              "examples/capability-drift/candidate", "-o", "{out}/summary.json",
+              "--fail-on", "high"],
+      "expect_exit": 1,
+      "expect_output": "Same components, different behavior",
+      "expect_files": ["{out}/summary.json"]
+    },
+    {
+      "name": "the summary says no change",
+      "cmd": ["{py}", "-m", "aibom.cli", "pr-summary", "examples/capability-drift/baseline",
+              "examples/capability-drift/fixed", "--fail-on", "info", "--fail-on-incomplete"],
+      "expect_exit": 0,
+      "expect_output": "## AI changes: No change"
+    },
+    {
+      "name": "the summary asks for a review",
+      "cmd": ["{py}", "-m", "aibom.cli", "pr-summary", "examples/capability-drift/baseline",
+              "examples/capability-drift/unreadable", "--fail-on", "info"],
+      "expect_exit": 0,
+      "expect_output": "## AI changes: Needs a review"
     },
     {
       "name": "a tool list that cannot be read asks for a review",

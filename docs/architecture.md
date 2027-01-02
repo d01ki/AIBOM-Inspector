@@ -132,6 +132,10 @@ untrusted path into a system/developer prompt is a high-severity
 `exposure_added` change even when the two revisions have identical component
 sets.
 
+`pr_summary.summarize` judges nothing again: it puts the component, path, capability and
+MCP comparisons and both coverages into one result, and keeps "no change" apart from "not
+analyzed". `render_markdown` treats every text from the scanned code as hostile.
+
 `build_impact_paths` is stricter than a graph reachability join. It requires a
 direct agent tool binding, a bounded flow from a tool parameter into a
 recognized high-impact operation, and one way for untrusted text to get to that

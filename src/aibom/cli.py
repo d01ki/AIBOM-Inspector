@@ -36,7 +36,7 @@ from aibom.affected import (
 from aibom.agent_security.analyzer import analyze as analyze_agents
 from aibom.agent_security.drift import compare_reports as compare_privileges
 from aibom.agent_security.manifest import DEFAULT_MANIFEST
-from aibom.agent_security.models import AgentSecurityReport
+from aibom.agent_security.models import AgentSecurityReport, PrivilegeChange
 from aibom.agent_security.render import render_drift as render_privilege_drift
 from aibom.agent_security.render import render_report as render_agent_report
 from aibom.agent_security.safeio import InputError
@@ -66,7 +66,7 @@ from aibom.coverage import format_ratio
 from aibom.data_flows import DataFlowReport, data_flows
 from aibom.data_manifest import DEFAULT_DATA_MANIFEST, load_data_manifest
 from aibom.demo import crossfile_drift_demo_paths, impact_demo_path
-from aibom.drift import DriftReport, compare_scan_results
+from aibom.drift import DriftChange, DriftReport, compare_scan_results
 from aibom.export.cyclonedx import (
     DEFAULT_LIFECYCLE,
     LIFECYCLE_PHASES,
@@ -95,6 +95,7 @@ from aibom.models.analysis import (
 from aibom.models.entities import EntityType
 from aibom.models.findings import Finding, SecurityScore, Severity
 from aibom.policy import analysis_quality, production_view
+from aibom.pr_summary import DEFAULT_ROWS, MAX_ROWS, render_markdown, summarize
 from aibom.redaction import redact_secrets
 from aibom.report.html import render_html
 from aibom.risk.scoring import headline
@@ -545,11 +546,13 @@ def _coverage_cell(counts: CoverageCounts) -> str:
     return share + (f" [dim]({detail})[/dim]" if detail else "")
 
 
-def _report_incomplete(quality: AnalysisQuality, side: str = "") -> bool:
+def _report_incomplete(
+    quality: AnalysisQuality, side: str = "", messages: Console | None = None
+) -> bool:
     """Say why ``--fail-on-incomplete`` fails; True when it does."""
     if not quality.issues:
         return False
-    console.print(
+    (messages or console).print(
         f"[red]error:[/red] incomplete analysis{f' of the {side}' if side else ''}: "
         f"{quality.incomplete_files} source file(s) could not be analyzed: "
         f"{_incomplete_files(quality)}",
@@ -858,14 +861,18 @@ def _parse_severity(value: str | None) -> Severity | None:
         raise typer.Exit(code=2) from None
 
 
-def _write_or_exit(path: Path, content: str, label: str) -> None:
+def _write_or_exit(
+    path: Path, content: str, label: str, messages: Console | None = None
+) -> None:
     """Write an artifact, turning OS errors into a clean exit instead of a traceback."""
     try:
         path.write_text(content, encoding="utf-8")
     except OSError as exc:
-        console.print(f"[red]error:[/red] cannot write {label} to '{path}': {exc.strerror or exc}")
+        (messages or console).print(
+            f"[red]error:[/red] cannot write {label} to '{path}': {exc.strerror or exc}"
+        )
         raise typer.Exit(code=2) from None
-    console.print(f"[green]written[/green] {label} to [bold]{path}[/bold]")
+    (messages or console).print(f"[green]written[/green] {label} to [bold]{path}[/bold]")
 
 
 def _load_config_or_exit(target: Path) -> ScanConfig:
@@ -1064,29 +1071,12 @@ def diff_scans(
     if fail_on_incomplete:
         incomplete = _report_incomplete(analysis_quality(baseline_result.inventory), "baseline")
         incomplete |= _report_incomplete(analysis_quality(candidate_result.inventory), "candidate")
-    # An `unknown` path change is shown but never gates: it is not a proof.
-    if threshold is not None and any(
-        change.gates and change.severity.rank >= threshold.rank for change in report.changes
-    ):
+    # An `unknown` path change or a `review_required` is shown but never gates: it is no proof.
+    if _gates(report.changes, threshold):
         raise typer.Exit(code=1)
-    # Only supported privilege additions gate; review_required never does.
-    if (
-        threshold is not None
-        and privilege_report is not None
-        and any(
-            change.gates and Severity(change.severity).rank >= threshold.rank
-            for change in privilege_report.changes
-        )
-    ):
+    if privilege_report is not None and _gates(privilege_report.changes, threshold):
         raise typer.Exit(code=1)
-    if (
-        threshold is not None
-        and capability_report is not None
-        and any(
-            change.gates and Severity(change.severity).rank >= threshold.rank
-            for change in capability_report.changes
-        )
-    ):
+    if capability_report is not None and _gates(capability_report.changes, threshold):
         raise typer.Exit(code=1)
     if mcp_report is not None and _mcp_gate(mcp_report, threshold):
         raise typer.Exit(code=1)
@@ -1108,10 +1098,107 @@ def _compare_manifests(
 
 
 def _mcp_gate(report: McpDriftReport, threshold: Severity | None) -> bool:
+    return _gates(report.changes, threshold)
+
+
+def _gates(
+    changes: Sequence[DriftChange | CapabilityChange | McpChange | PrivilegeChange],
+    threshold: Severity | None,
+) -> bool:
+    """Whether a change that is certain enough to fail a build is at or above the threshold."""
     return threshold is not None and any(
-        change.gates and Severity(change.severity).rank >= threshold.rank
-        for change in report.changes
+        change.gates and Severity(change.severity).rank >= threshold.rank for change in changes
     )
+
+
+@app.command("pr-summary")
+def pr_summary(
+    baseline: Annotated[Path, typer.Argument(help="Directory of the target branch.")],
+    candidate: Annotated[Path, typer.Argument(help="Directory of the pull request.")],
+    markdown: Annotated[
+        Path | None,
+        typer.Option("--markdown", "-m", help="Write the Markdown here, not to stdout."),
+    ] = None,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write the full result as JSON.")
+    ] = None,
+    max_changes: Annotated[
+        int,
+        typer.Option(min=1, max=MAX_ROWS, help="Changes to list in the Markdown."),
+    ] = DEFAULT_ROWS,
+    mcp_manifest: Annotated[
+        str, typer.Option("--mcp-manifest", help="MCP manifest, relative to each revision.")
+    ] = DEFAULT_MCP_MANIFEST,
+    fail_on: Annotated[
+        str | None,
+        typer.Option(
+            "--fail-on",
+            help="Exit 1 for a change at or above this severity (info|low|medium|high|critical), "
+            "by the same rules as `aibom diff`. The summary is written first.",
+        ),
+    ] = None,
+    fail_on_incomplete: Annotated[
+        bool,
+        typer.Option(
+            "--fail-on-incomplete",
+            help="Exit 1 if a source file of either revision, or a whole comparison, could "
+            "not be analyzed. The summary is written first.",
+        ),
+    ] = False,
+) -> None:
+    """Summarize for a pull request what changed for its AI parts, as Markdown.
+
+    Components, paths, agent capabilities, recorded MCP servers and analysis
+    coverage in one comment-sized text; --output has all of it. Nothing is
+    posted anywhere: docs/pr-summary.md shows how a workflow can do that.
+    """
+    messages = Console(stderr=True)
+    for label, path in (("baseline", baseline), ("candidate", candidate)):
+        if not path.exists():
+            messages.print(f"[red]error:[/red] no such {label}: {escape(str(path))}")
+            raise typer.Exit(code=2)
+    threshold = _parse_severity(fail_on)
+    # A file that the pull request breaks is a result to show, not a reason to stop.
+    mcp: McpDriftReport | str | None
+    try:
+        old, new = (find_mcp_manifest(root, mcp_manifest) for root in (baseline, candidate))
+        mcp = compare_mcp(old, new) if old or new else None
+    except (InputError, FileNotFoundError) as exc:
+        mcp = str(exc)
+    if mcp is None and mcp_manifest != DEFAULT_MCP_MANIFEST:
+        messages.print(f"[red]error:[/red] MCP manifest not found: {escape(mcp_manifest)}")
+        raise typer.Exit(code=2)
+    before, after = run_scan(baseline), run_scan(candidate)
+    drift = compare_scan_results(before, after)
+    capabilities: CapabilityDriftReport | str
+    try:
+        profiles = [
+            analyze_agents(path, scan.inventory, display_target=path.name)
+            for path, scan in ((baseline, before), (candidate, after))
+        ]
+        capabilities = compare_capabilities(before.inventory, after.inventory, *profiles)
+    except (InputError, FileNotFoundError) as exc:
+        capabilities = str(exc)
+    summary = summarize(before, after, drift, capabilities, mcp)
+    text = render_markdown(summary, max_rows=max_changes)
+    if markdown is None:
+        typer.echo(text, nl=False)
+    else:
+        _write_or_exit(markdown, text, "Summary", messages)
+    if output is not None:
+        _write_or_exit(output, summary.model_dump_json(indent=2), "Result", messages)
+    failing = False
+    if fail_on_incomplete:
+        for side, scan in (("baseline", before), ("candidate", after)):
+            failing |= _report_incomplete(analysis_quality(scan.inventory), side, messages)
+        for reason in summary.failed:
+            messages.print(f"[red]error:[/red] {escape(reason)}", soft_wrap=True)
+            failing = True
+    changes: list[DriftChange | CapabilityChange | McpChange] = [*drift.changes]
+    for report in (capabilities, mcp):
+        changes += [] if report is None or isinstance(report, str) else report.changes
+    if failing or _gates(changes, threshold):
+        raise typer.Exit(code=1)
 
 
 @app.command("affected")
