@@ -325,9 +325,11 @@ function renderScan(d) {
   renderDependencies(d.dependencies);
   renderGraph(d.graph || { nodes: [], edges: [] }, d.findings || []);
   renderGraphLead(d);
+  renderAffectedForm(d.usage_starts || []);
   renderInventory(d);
   renderMinimumElements(d.minimum_elements, d);
   renderAgentSecurity(d.agent_security, d.inventory);
+  renderDataFlows(d.data_flows);
   // Lead with what needs doing: findings when there are any, else the packages.
   selectTab((d.findings || []).length ? "findings" : "deps");
   filterFindings();
@@ -365,11 +367,13 @@ function provenanceHtml(meta) {
 
 // A file:line that opens the analyzed commit on the forge, when one is known.
 function srcLink(ev) {
-  if (!ev) return "";
-  const text = evLoc(ev);
   const meta = (lastResult && lastResult.metadata) || {};
-  const template = meta.source_url_template;
+  return ev ? forgeLink(ev, evLoc(ev), meta.source_url_template) : "";
+}
+function forgeLink(ev, text, template) {
   if (!template || !ev.file || ev.file.startsWith("<")) return `<code>${esc(text)}</code>`;
+  // Without a line (a place inside a JSON file) the link opens the file, not its first line.
+  if (!ev.line_start) template = template.replace(/#.*$/, "");
   const href = safeHref(template
     .replace("{path}", ev.file.split("/").map(encodeURIComponent).join("/"))
     .replace("{line}", String(ev.line_start || 1)));
@@ -949,7 +953,8 @@ async function checkBackend(options) {
 // ── dependency graph (dependency-free SVG force layout) ──────────────────────
 const SVGNS = "http://www.w3.org/2000/svg";
 const TYPE_COLOR = { model:"#3a6ea5", dataset:"#7a5ea5", prompt:"#9c7a2e",
-  agent:"#2e7d5b", service:"#556", package:"#8a6d3b", license:"#667", tool:"#a14d6b" };
+  agent:"#2e7d5b", service:"#556", package:"#8a6d3b", license:"#667", tool:"#a14d6b",
+  identity:"#7a3f1d", mcp_server:"#1f6f78" };
 // Edge styling per relationship type; the arrow points from dependent to dependency.
 const EDGE_STYLE = {
   depends_on:  { color: "#7c8593", dash: "",    label: "depends on (package / SDK)" },
@@ -957,6 +962,10 @@ const EDGE_STYLE = {
   invokes:     { color: "#2e7d5b", dash: "",    label: "invokes (tool / server)" },
   flows_to:    { color: "#b0761c", dash: "",    label: "prompt flows to (data flow)" },
   uses_prompt: { color: "#7a5ea5", dash: "2 3", label: "uses prompt" },
+  uses_model:  { color: "#3a6ea5", dash: "",    label: "uses model" },
+  runs_as:     { color: "#7a3f1d", dash: "8 3", label: "runs as (declared identity)" },
+  connects_to: { color: "#1f6f78", dash: "",    label: "connects to (MCP server)" },
+  delegates_to: { color: "#2e7d5b", dash: "6 3", label: "hands over to (agent)" },
 };
 const EDGE_FALLBACK = { color: "#7c8593", dash: "4 2", label: "related" };
 function edgeStyle(type) { return EDGE_STYLE[type] || EDGE_FALLBACK; }
@@ -969,9 +978,33 @@ function edgeCoords(l) {
            x2: l.t.x - dx / d * rt, y2: l.t.y - dy / d * rt };
 }
 function placeEdge(l) {
+  if (l.s === l.t) {
+    // An agent that hands over to itself: a loop above the node, not a line of no length.
+    const { x, y, radius: r } = l.s;
+    l.el.setAttribute("d", `M ${x - r * .6} ${y - r} C ${x - 26} ${y - 42}, ${x + 26} ${y - 42}, ${x + r * .6} ${y - r - 2}`);
+    if (l.mark) { l.mark.setAttribute("x", x); l.mark.setAttribute("y", y - 34); }
+    return;
+  }
   const c = edgeCoords(l);
   for (const k in c) l.el.setAttribute(k, c[k]);
+  if (l.mark) {
+    // Nearer to the target, so the marks of a -> b and b -> a do not meet.
+    const at = .62 - .14 * (l.lane || 0);
+    l.mark.setAttribute("x", c.x1 + (c.x2 - c.x1) * at);
+    l.mark.setAttribute("y", c.y1 + (c.y2 - c.y1) * at);
+  }
 }
+// A change is told by a mark and a word; color only repeats it.
+const CHANGE = {
+  added: { mark: "+", word: "Added" },
+  removed: { mark: "−", word: "Removed" },
+  changed: { mark: "Δ", word: "Changed" },
+  unconfirmed: { mark: "?", word: "Not confirmed" },
+  unchanged: { mark: "", word: "Unchanged" },
+};
+const changeOf = (item) => CHANGE[item.change] || CHANGE.unconfirmed;
+const changeClass = (item) => (item.change && item.change !== "unchanged"
+  ? ` c-${CHANGE[item.change] ? item.change : "unconfirmed"}` : "");
 let graphFindings = [];
 let graphExposurePaths = [];
 let graphImpactPaths = [];
@@ -989,10 +1022,35 @@ function svgEl(name, attrs) {
 // the drift and compare demos draw a plain dependency map with its own panel.
 const MAIN_GRAPH = { host: "graph", legend: "edgeLegend", detail: "graphDetail", main: true };
 const DRIFT_GRAPH = { host: "driftDepGraph", legend: "driftDepLegend", detail: "driftDepDetail" };
-const COMPARE_GRAPH = { host: "compareDepGraph", legend: "compareDepLegend", detail: "compareDepDetail" };
+const COMPARE_GRAPH = { host: "compareDepGraph", legend: "compareDepLegend", detail: "compareDepDetail",
+  layout: "layers", pad: 92, title: "AI usage map, before and after" };
 // Package -> package dependencies from the lockfile, laid out by depth.
 const DEPS_GRAPH = { host: "depsGraph", legend: "depsLegend", detail: "depsDetail",
   layout: "layers", title: "Dependency graph" };
+
+// The links without those that close a cycle (a depth-first search with its own
+// stack). Otherwise two agents that hand over to each other would push one
+// another to the right, one column per node of the map.
+function withoutCycles(nodes, links) {
+  const out = new Map(nodes.map(n => [n.id, []]));
+  links.forEach(l => out.get(l.s.id).push(l));
+  const state = new Map(); // 1: on the current path, 2: done
+  const closing = new Set();
+  for (const first of nodes) {
+    if (state.has(first.id)) continue;
+    state.set(first.id, 1);
+    const stack = [{ id: first.id, next: 0 }];
+    while (stack.length) {
+      const top = stack[stack.length - 1];
+      const link = out.get(top.id)[top.next++];
+      if (!link) { state.set(top.id, 2); stack.pop(); continue; }
+      const seen = state.get(link.t.id);
+      if (seen === 1) closing.add(link);
+      else if (!seen) { state.set(link.t.id, 1); stack.push({ id: link.t.id, next: 0 }); }
+    }
+  }
+  return links.filter(l => !closing.has(l));
+}
 
 // Columns by dependency depth: each package sits one column to the right of
 // the deepest package that depends on it (longest path), so every arrow runs
@@ -1001,10 +1059,11 @@ const DEPS_GRAPH = { host: "depsGraph", legend: "depsLegend", detail: "depsDetai
 function layerLayout(nodes, links, pad) {
   const depth = {};
   nodes.forEach(n => { depth[n.id] = 0; });
-  // Relaxation; bounded by the node count, so a cyclic lockfile still ends.
+  const forward = withoutCycles(nodes, links);
+  // Relaxation; ends because no cycle is left, and is bounded by the node count.
   for (let round = 0; round < nodes.length; round++) {
     let changed = false;
-    for (const l of links) {
+    for (const l of forward) {
       if (depth[l.t.id] < depth[l.s.id] + 1 && depth[l.s.id] + 1 < nodes.length) {
         depth[l.t.id] = depth[l.s.id] + 1;
         changed = true;
@@ -1080,7 +1139,8 @@ function drawDepsGraph() {
 }
 
 function renderGraph(graph, findings, view = MAIN_GRAPH) {
-  const ctx = { detail: view.detail, findings: findings || [], exposure: graph.exposure_paths || [] };
+  const ctx = { detail: view.detail, findings: findings || [], exposure: graph.exposure_paths || [],
+    templates: graph.source_url_templates, host: view.host };
   if (view.main) {
     graphFindings = ctx.findings;
     graphExposurePaths = ctx.exposure;
@@ -1108,14 +1168,19 @@ function renderGraph(graph, findings, view = MAIN_GRAPH) {
   detailReset(ctx);
 
   let W = 800, H = 520;
-  const PAD = 46;
+  const PAD = view.pad || 46;
   const nodes = graph.nodes.map((n, i) => {
     const a = (i / graph.nodes.length) * Math.PI * 2;
     return { ...n, x: W/2 + Math.cos(a)*150, y: H/2 + Math.sin(a)*150, vx:0, vy:0 };
   });
   const byId = {}; nodes.forEach(n => byId[n.id] = n);
+  const lanes = {};
   const links = graph.edges.map(e => ({ s: byId[e.source], t: byId[e.target], type: e.type,
-    evidence: e.evidence || [] })).filter(l => l.s && l.t);
+    evidence: e.evidence || [], change: e.change, edge: e })).filter(l => l.s && l.t);
+  links.forEach(l => {
+    const pair = l.s.id + "\n" + l.t.id;
+    l.lane = lanes[pair] = (lanes[pair] ?? -1) + 1;
+  });
   nodes.forEach(n => { n.radius = n.type === "agent" || n.direct ? 11 : 8.5; });
   const adj = {}; nodes.forEach(n => adj[n.id] = new Set());
   links.forEach(l => { adj[l.s.id].add(l.t.id); adj[l.t.id].add(l.s.id); });
@@ -1142,38 +1207,52 @@ function renderGraph(graph, findings, view = MAIN_GRAPH) {
   const types = [...new Set(links.map(l => l.type))];
   types.forEach(type => {
     const marker = svgEl("marker", { id: `arrow-${view.host}-${type}`, viewBox: "0 0 10 10", refX: "9", refY: "5",
-      markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" });
+      markerWidth: "10", markerHeight: "10", markerUnits: "userSpaceOnUse", orient: "auto-start-reverse" });
     marker.appendChild(svgEl("path", { d: "M 0 0 L 10 5 L 0 10 z", fill: edgeStyle(type).color }));
     defs.appendChild(marker);
   });
   svg.appendChild(defs);
   const gEdges = svgEl("g", {}), gNodes = svgEl("g", {});
-  svg.appendChild(gEdges); svg.appendChild(gNodes);
+  const gMarks = svgEl("g", {});
+  svg.appendChild(gEdges); svg.appendChild(gMarks); svg.appendChild(gNodes);
 
   const lineEls = links.map(l => {
     const style = edgeStyle(l.type);
-    const ln = svgEl("line", { class: "edge", "data-type": l.type, stroke: style.color,
+    const ln = svgEl(l.s === l.t ? "path" : "line", { class: "edge" + changeClass(l),
+      "data-type": l.type, stroke: style.color,
       "marker-end": `url(#arrow-${view.host}-${l.type})` });
     if (style.dash) ln.setAttribute("stroke-dasharray", style.dash);
     const title = svgEl("title", {});
     title.textContent = `${l.s.label} ${style.label} ${l.t.label}`
+      + (l.change ? `: ${changeOf(l).word}` : "")
       + (l.evidence.length ? ` (${l.evidence[0]})` : "");
     ln.appendChild(title);
-    gEdges.appendChild(ln); l.el = ln; placeEdge(l); return ln;
+    gEdges.appendChild(ln); l.el = ln;
+    if (changeClass(l)) {
+      l.mark = svgEl("text", { class: "change-mark edge-mark", "aria-hidden": "true" });
+      l.mark.textContent = changeOf(l).mark;
+      gMarks.appendChild(l.mark);
+    }
+    placeEdge(l); return ln;
   });
   renderEdgeLegend(types, view.legend);
 
   nodes.forEach(n => {
-    const g = svgEl("g", { class: "node", role: "button", tabindex: "0",
-      "aria-label": `${n.label}, ${n.type}${n.severity ? `, ${n.severity} severity` : ""}` });
+    const g = svgEl("g", { class: "node" + changeClass(n), role: "button", tabindex: "0",
+      "aria-label": `${n.label}, ${n.type}${n.change ? `, ${changeOf(n).word}` : ""}${n.severity ? `, ${n.severity} severity` : ""}` });
     const r = n.radius;
     const c = svgEl("circle", { r, cx: n.x, cy: n.y, fill: nodeColor(n) });
     const label = n.label.length > 24 ? n.label.slice(0, 23) + "…" : n.label;
     const t = svgEl("text", { x: n.x, y: n.y + r + 13, "text-anchor": "middle" });
     t.textContent = label;
     const full = svgEl("title", {});
-    full.textContent = `${n.label} (${n.type})`;
+    full.textContent = `${n.label} (${n.type})${n.change ? `: ${changeOf(n).word}` : ""}`;
     g.appendChild(full); g.appendChild(c); g.appendChild(t);
+    if (changeClass(n)) {
+      n.mark = svgEl("text", { class: "change-mark", x: n.x, y: n.y, "aria-hidden": "true" });
+      n.mark.textContent = changeOf(n).mark;
+      g.appendChild(n.mark);
+    }
     gNodes.appendChild(g);
     n.circle = c; n.text = t; n.g = g;
     g.addEventListener("click", (ev) => { ev.stopPropagation(); selectNode(n, nodes, links, adj, ctx); });
@@ -1343,11 +1422,13 @@ function selectNode(node, nodes, links, adj, ctx) {
     const on = n.id === node.id || keep.has(n.id);
     n.circle.setAttribute("opacity", on ? 1 : 0.16);
     n.text.setAttribute("opacity", on ? 1 : 0.16);
+    if (n.mark) n.mark.setAttribute("opacity", on ? 1 : 0.16);
     if (n.g) n.g.classList.toggle("is-selected", n.id === node.id);
   });
   links.forEach(l => {
     const on = l.s.id === node.id || l.t.id === node.id;
     l.el.setAttribute("stroke-opacity", on ? 0.85 : 0.06);
+    if (l.mark) l.mark.setAttribute("opacity", on ? 1 : 0.06);
   });
   detailShow(node, links, ctx);
 }
@@ -1355,9 +1436,11 @@ function selectNode(node, nodes, links, adj, ctx) {
 function clearSelection(nodes, lineEls, ctx) {
   nodes.forEach(n => {
     n.circle.setAttribute("opacity", 1); n.text.setAttribute("opacity", 1);
+    if (n.mark) n.mark.setAttribute("opacity", 1);
     if (n.g) n.g.classList.remove("is-selected");
   });
   lineEls.forEach(l => l.setAttribute("stroke-opacity", 0.55));
+  if (ctx && ctx.host) ($(ctx.host)._links || []).forEach(l => l.mark && l.mark.setAttribute("opacity", 1));
   detailReset(ctx);
 }
 
@@ -1374,6 +1457,7 @@ function enableDrag(g, n, svg, W, H, links) {
     if (!dragging) return;
     const p = toSvg(ev); n.x = p.x; n.y = p.y;
     n.circle.setAttribute("cx", n.x); n.circle.setAttribute("cy", n.y);
+    if (n.mark) { n.mark.setAttribute("x", n.x); n.mark.setAttribute("y", n.y); }
     n.text.setAttribute("x", n.x); n.text.setAttribute("y", n.y + n.radius + 9);
     links.forEach(l => { if (l.s === n || l.t === n) placeEdge(l); });
   });
@@ -1384,6 +1468,256 @@ function detailReset(ctx) {
   $(ctx ? ctx.detail : "graphDetail").innerHTML =
     "<span class='muted'>Select a component to see its full name, evidence, connections and "
     + "findings.</span>";
+}
+
+// ── one map for two revisions ────────────────────────────────────────────────
+let changeGraph = null;
+const typeWord = (type) => (type === "mcp_server" ? "MCP server" : type);
+const changeWord = (item) => `<span class="change-word">${changeOf(item).mark} ${changeOf(item).word}</span>`;
+
+// Every cited place of one revision, opened at that revision when it is on a forge.
+function placesHtml(evidence, total, template) {
+  const places = (evidence || []).map(ev => {
+    const text = ev.file + (ev.line ? ":" + ev.line : ev.pointer ? "#" + ev.pointer : "");
+    return forgeLink({ file: ev.file, line_start: ev.line }, text, template);
+  });
+  const rest = (total || places.length) - places.length;
+  return places.join("<br>") + (rest > 0 ? `<br><span class="muted">and ${rest} more</span>` : "");
+}
+// Both revisions' places; one line when they cite the same ones.
+function sidesHtml(item, templates) {
+  const html = (side, name) => item[side]
+    ? placesHtml(item[side].evidence, item[side].evidence_total, (templates || {})[name]) : "";
+  const before = html("before", "baseline"), after = html("after", "candidate");
+  // "Not there" only when that revision could have shown it.
+  const absent = item.change === "unconfirmed" ? "not known" : "not there";
+  return `<dl class="adv-facts"><dt>Baseline</dt><dd>${before || absent}</dd>`
+    + `<dt>Candidate</dt><dd>${after || absent}</dd></dl>`;
+}
+function itemChangesHtml(item, templates) {
+  const side = (values) => (values || []).length
+    ? values.map(v => `<code>${esc(v)}</code>`).join(", ") : "—";
+  return (item.changes || []).map(c => `<li><strong>${esc(c.title)}</strong>`
+    + `${c.tool ? ` <code>${esc(c.tool)}</code>` : ""}`
+    + `${c.confirmed ? "" : ` <span class="evidence-tag">review required</span>`}`
+    + ((c.before || []).length || (c.after || []).length
+      ? `<br>${side(c.before)} → ${side(c.after)}` : "")
+    + [["before_evidence", "baseline"], ["after_evidence", "candidate"]]
+      .filter(([key]) => (c[key] || []).length)
+      .map(([key, name]) => `<br><span class="muted">${name}:</span> `
+        + placesHtml(c[key], 0, (templates || {})[name])).join("")
+    + "</li>").join("");
+}
+
+function changeDetail(node, links, ctx) {
+  const changes = itemChangesHtml(node, ctx.templates);
+  let html = `<span class="dt-type">${esc(typeWord(node.type))} · selected</span>`
+    + `<h3 class="dt-name">${esc(node.label)}</h3><p>${changeWord(node)}</p>`;
+  if (node.reason) html += `<p class="muted">Not confirmed: ${esc(node.reason)}.</p>`;
+  if (node.provider) html += `<div class="muted">Provider: ${esc(node.provider)}</div>`;
+  for (const note of node.notes || []) html += `<div class="muted">Not known: ${esc(note)}.</div>`;
+  if (changes) html += `<div class="dt-find"><strong>What changed</strong><ul class="dt-links">${changes}</ul></div>`;
+  html += `<div class="dt-find"><strong>Evidence</strong>${sidesHtml(node, ctx.templates)}</div>`;
+  const near = [...links.filter(l => l.s.id === node.id).map(l => ({ l, other: l.t, out: true })),
+    ...links.filter(l => l.t.id === node.id && l.s !== l.t).map(l => ({ l, other: l.s, out: false }))];
+  html += `<div class="dt-find"><strong>Connections</strong>`;
+  html += near.length ? `<ul class="dt-links">` + near.map(({ l, other, out }, index) => {
+    const verb = esc(edgeStyle(l.type).label);
+    const name = `<button type="button" class="link" data-near="${index}">${esc(other.label)}</button>`
+      + ` <span class="muted">(${esc(typeWord(other.type))})</span>`;
+    return `<li>${out ? `${verb} ${name}` : `${name} ${verb} this`} ${changeWord(l)}`
+      + (l.edge.reason ? `<div class="muted">${esc(l.edge.reason)}</div>` : "")
+      + (l.edge.changes.length ? `<ul>${itemChangesHtml(l.edge, ctx.templates)}</ul>` : "")
+      + `${sidesHtml(l.edge, ctx.templates)}</li>`;
+  }).join("") + "</ul>" : `<p class="muted">No proven connection in what the map shows.</p>`;
+  html += "</div>";
+  const host = $(ctx.detail);
+  host.innerHTML = html;
+  host.querySelectorAll("[data-near]").forEach(button => button.addEventListener("click", () => {
+    const target = near[Number(button.dataset.near)].other;
+    $(ctx.host)._select(target);
+    target.g.focus();
+  }));
+}
+
+const CHANGE_STATUS = {
+  changed: "The map changed between the two revisions.",
+  review_required: "No confirmed change, but something could not be compared.",
+  no_change: "Nothing in the map changed.",
+  no_change_found: "No change was found in what could be read.",
+};
+const CHANGE_ROWS = 200;
+
+function renderChangeGraph(graph, fallback) {
+  changeGraph = graph || null;
+  $("compareDepStages").hidden = !graph;
+  $("compareDepChanges").innerHTML = "";
+  if (!graph) {
+    // An older backend has only the candidate's map.
+    $("compareDepTitle").textContent = "AI usage map · candidate";
+    $("compareDepStatus").textContent = "";
+    $("compareChangeLegend").hidden = true;
+    renderGraph(fallback || { nodes: [], edges: [] }, [], COMPARE_GRAPH);
+    return;
+  }
+  $("compareDepTitle").textContent = "AI usage map · before and after";
+  const count = (counts) => ["added", "removed", "changed", "unconfirmed"]
+    .filter(kind => counts[kind]).map(kind => `${counts[kind]} ${CHANGE[kind].word.toLowerCase()}`)
+    .join(", ") || "no change";
+  const missed = [["baseline", "Baseline"], ["candidate", "Candidate"]]
+    .filter(([side]) => ((graph.incomplete || {})[side] || []).length)
+    .map(([side, name]) => ` ${name}, not read: ${graph.incomplete[side].join("; ")}.`).join("");
+  $("compareDepStatus").textContent = `${CHANGE_STATUS[graph.status] || ""} Components: `
+    + `${count(graph.node_counts)}. Relations: ${count(graph.edge_counts)}.${missed}`;
+  setChangeStage("both");
+  renderChangeRows(graph);
+}
+
+function setChangeStage(stage) {
+  if (!changeGraph) return;
+  document.querySelectorAll("[data-change-stage]").forEach(b =>
+    b.setAttribute("aria-pressed", String(b.dataset.changeStage === stage)));
+  let { nodes, edges } = changeGraph;
+  if (stage === "changes") {
+    edges = edges.filter(e => e.change !== "unchanged");
+    const ends = new Set(edges.flatMap(e => [e.source, e.target]));
+    nodes = nodes.filter(n => n.change !== "unchanged" || ends.has(n.id));
+  } else if (stage !== "both") {
+    nodes = nodes.filter(n => n[stage]);
+    edges = edges.filter(e => e[stage]);
+  }
+  const cited = (e) => ((e.after || e.before || {}).evidence || [])
+    .map(ev => ev.file + (ev.line ? ":" + ev.line : ev.pointer ? "#" + ev.pointer : ""));
+  $("compareChangeLegend").hidden = !nodes.length;
+  $("compareChangeLegend").innerHTML = ["added", "removed", "changed", "unconfirmed"]
+    .map(kind => `<span>${changeWord({ change: kind })}</span>`).join("");
+  renderGraph({ nodes, edges: edges.map(e => ({ ...e, evidence: cited(e) })),
+    source_url_templates: changeGraph.source_url_templates }, [], COMPARE_GRAPH);
+  if (stage === "changes" && !nodes.length) {
+    $("compareDepGraph").innerHTML = `<div class="empty-graph">Nothing changed in the map.</div>`;
+  }
+}
+
+// The same changes as text, for a reader who does not use the drawing.
+function renderChangeRows(graph) {
+  const names = new Map(graph.nodes.map(n => [n.id, n.label]));
+  const rows = [
+    ...graph.nodes.map(n => ({ item: n, select: n.id,
+      what: `<button type="button" class="link" data-select="${esc(n.id)}">${esc(n.label)}</button>`
+        + ` <span class="muted">(${esc(typeWord(n.type))})</span>` })),
+    ...graph.edges.map(e => ({ item: e,
+      what: `<button type="button" class="link" data-select="${esc(e.source)}">${esc(names.get(e.source))}</button>`
+        + ` ${esc(edgeStyle(e.type).label)} `
+        + `<button type="button" class="link" data-select="${esc(e.target)}">${esc(names.get(e.target))}</button>` })),
+  ].filter(row => row.item.change !== "unchanged");
+  if (!rows.length) return;
+  const places = graph.source_url_templates;
+  const host = $("compareDepChanges");
+  host.innerHTML = `<div class="tablewrap"><table id="graphChanges"><thead><tr><th>Change</th>`
+    + `<th>Component or relation</th><th>Evidence</th></tr></thead><tbody>`
+    + rows.slice(0, CHANGE_ROWS).map(({ item, what }) => `<tr><td>${changeWord(item)}</td><td>${what}`
+      + (item.reason ? `<div class="muted">${esc(item.reason)}</div>` : "")
+      + (item.changes.length ? `<ul class="dt-links">${itemChangesHtml(item, places)}</ul>` : "")
+      + `</td><td>${sidesHtml(item, places)}</td></tr>`).join("") + "</tbody></table></div>"
+    + (rows.length > CHANGE_ROWS
+      ? `<p class="help">The first ${CHANGE_ROWS} of ${rows.length} changes; the map has all.</p>` : "");
+  host.querySelectorAll("[data-select]").forEach(button => button.addEventListener("click", () => {
+    setChangeStage("both");
+    const target = ($("compareDepGraph")._nodes || []).find(n => n.id === button.dataset.select);
+    if (!target) return;
+    $("compareDepGraph")._select(target);
+    target.g.focus();
+  }));
+}
+
+// "What uses it?": the server walks the usage map backwards (GET .../affected).
+const USE_WORD = { names: "names", flows_to: "flows to", imports: "imports", trained_on: "was trained on",
+  fine_tuned_from: "was made from" };
+const useWord = (type) => USE_WORD[type] || edgeStyle(type).label.replace(/ \(.*\)$/, "");
+const START_WORD = { model: "Models", mcp: "MCP servers", sdk: "SDKs", dataset: "Datasets" };
+let affectedStarts = [];
+let affectedRun = 0;
+
+function renderAffectedForm(starts) {
+  affectedRun++; // an answer about the previous scan must not land here
+  affectedStarts = [...new Map(starts.map(s => [s.ref, s])).values()];
+  $("affectedSection").hidden = !starts.length;
+  $("affectedStatus").textContent = "";
+  $("affectedResult").innerHTML = "";
+  $("affectedStart").innerHTML = Object.keys(START_WORD).map(kind => {
+    const mine = affectedStarts.filter(s => s.kind === kind);
+    return mine.length ? `<optgroup label="${START_WORD[kind]}">`
+      + mine.map(s => `<option value="${esc(s.ref)}">${esc(s.name)}</option>`).join("")
+      + "</optgroup>" : "";
+  }).join("");
+  renderAffectedVersions();
+}
+
+function renderAffectedVersions() {
+  const ref = $("affectedStart").value;
+  const versions = (affectedStarts.find(s => s.ref === ref) || { versions: [] }).versions;
+  $("affectedVersionField").hidden = !versions.length;
+  $("affectedVersion").innerHTML = `<option value="">any</option>`
+    + versions.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+}
+
+async function findAffected() {
+  const run = ++affectedRun;
+  const version = $("affectedVersion").value;
+  const query = new URLSearchParams({
+    start: $("affectedStart").value + (version ? "@" + version : ""),
+    max_depth: $("affectedDepth").value,
+  });
+  const id = lastResult && lastResult.result_id;
+  const at = id ? `/api/results/${encodeURIComponent(id)}/affected` : "/api/demo/affected";
+  $("affectedStatus").textContent = "Searching…";
+  $("affectedResult").innerHTML = "";
+  try {
+    const resp = await fetch(`${(lastRequest && lastRequest.api) || apiBase()}${at}?${query}`);
+    const data = await resp.json().catch(() => ({}));
+    if (run !== affectedRun) return;
+    if (!resp.ok) {
+      throw new Error(typeof data.detail === "string" ? data.detail : `HTTP ${resp.status}`);
+    }
+    renderAffected(data);
+  } catch (e) {
+    if (run === affectedRun) $("affectedStatus").textContent = "Search failed: " + e.message;
+  }
+}
+
+function renderAffected(report) {
+  const { total, direct, indirect, assumed } = report.counts;
+  const left = report.truncated.length || report.incomplete.length || report.not_known.length;
+  $("affectedStatus").textContent = total
+    ? `${total} found: ${direct} direct, ${indirect} indirect`
+      + (assumed ? `; ${assumed} only possible` : "") + "."
+    : left ? "No use was found, but the search was not complete."
+      : "No use was found in the code.";
+  const cite = (ev) => forgeLink({ file: ev.file, line_start: ev.line },
+    ev.file + (ev.line ? ":" + ev.line : ev.pointer ? "#" + ev.pointer : ""),
+    report.source_url_template);
+  const step = (s) => `<li>${esc(s.user)} <span class="muted">(${esc(typeWord(s.user_type))})</span> `
+    + `${esc(useWord(s.relation))} ${esc(s.used)} `
+    + `<span class="muted">(${esc(typeWord(s.used_type))})</span><br>`
+    + s.evidence.slice(0, 3).map(cite).join(", ")
+    + (s.evidence_total > 3 ? ` and ${Number(s.evidence_total) - 3} more` : "")
+    + (s.assumption ? `<div class="muted">Assumed: ${esc(s.assumption)}</div>` : "") + "</li>";
+  const notes = [
+    ...report.truncated.map(t => `Stopped at the limit of ${Number(t.value)} `
+      + `${t.limit === "depth" ? "steps" : "items"}: at least ${Number(t.left)} more not listed.`),
+    ...report.not_known.map(g => `Not known: ${esc(g.label)}: ${esc(g.reason)} `
+      + g.evidence.slice(0, 1).map(cite).join("")),
+    ...report.incomplete.map(line => `Not read: ${esc(line)}`),
+  ];
+  $("affectedResult").innerHTML =
+    (notes.length ? `<ul class="notice affected-notes">${notes.map(n => `<li>${n}</li>`).join("")}</ul>` : "")
+    + (total ? `<div class="tablewrap"><table id="affectedTable"><thead><tr><th>Used by</th><th>How</th>`
+      + `<th>Why, step by step</th></tr></thead><tbody>`
+      + report.items.map(item => `<tr><td>${esc(item.label)} `
+        + `<span class="muted">(${esc(typeWord(item.type))})</span></td>`
+        + `<td>${item.direct ? "direct" : "indirect"}${item.certain ? "" : ", possible"}</td>`
+        + `<td><ol class="affected-path">${item.path.map(step).join("")}</ol></td></tr>`).join("")
+      + "</tbody></table></div>" : "");
 }
 
 function connectionsHtml(node, links) {
@@ -1403,6 +1737,7 @@ function connectionsHtml(node, links) {
 
 function detailShow(node, links, ctx) {
   ctx = ctx || { detail: "graphDetail", findings: graphFindings, exposure: graphExposurePaths };
+  if (node.change) { changeDetail(node, links || [], ctx); return; }
   const mine = ctx.findings.filter(f => f.entity_id === node.id);
   const paths = ctx.exposure.filter(path =>
     path.prompt_id === node.id || (path.model_ids || []).includes(node.id));
@@ -1624,7 +1959,7 @@ function renderCompare(body, demo) {
   renderRevision($("baselineCard"), "Baseline", body.baseline, body.baseline_paths);
   renderRevision($("candidateCard"), demo === "fixed" ? "Bundled fixed revision" : "Candidate",
     body.candidate, body.candidate_paths);
-  renderGraph((body.candidate || {}).graph || { nodes: [], edges: [] }, [], COMPARE_GRAPH);
+  renderChangeGraph(body.change_graph, (body.candidate || {}).graph);
   const changes = drift.changes || [];
   const paths = changes.filter(c => PATH_KINDS.includes(c.kind));
   const others = changes.filter(c => !PATH_KINDS.includes(c.kind));
@@ -1635,6 +1970,8 @@ function renderCompare(body, demo) {
   $("pathChanges").querySelectorAll(".path-node").forEach((node) => {
     node.addEventListener("click", () => showNode(node));
   });
+  $("compareCapabilities").innerHTML = toolChangesHtml(body.capabilities, CAPABILITY_VIEW);
+  $("compareMcp").innerHTML = toolChangesHtml(body.mcp, MCP_VIEW);
   const priv = body.agent_privileges;
   $("comparePrivileges").innerHTML = priv && priv.status === "evaluated"
     ? `<h3 class="subhead">Agent permission changes</h3>`
@@ -1652,6 +1989,51 @@ function renderCompare(body, demo) {
   setCompareStatus(
     `${changes.length} change(s) between ${revisionLabel(drift.baseline_target)} and `
     + `${revisionLabel(drift.candidate_target)}.`, false);
+}
+
+// What each tool does, on what, and whether a person is asked first.
+const CAPABILITY_VIEW = {
+  title: "What agents can do", id: "capabilityChanges", owner: "Agent → tool",
+  missing: "Not read in the candidate",
+  no_change: "No agent capability changed.",
+  no_change_found: "No capability change was found in what could be read.",
+};
+// What the recorded tools/list of each MCP server says (aibom-mcp.json).
+const MCP_VIEW = {
+  title: "MCP servers", id: "mcpChanges", owner: "Server → tool",
+  missing: "Not in the candidate's manifest",
+  no_change: "The recorded MCP servers did not change.",
+  no_change_found: "No MCP change was found in what was retrieved.",
+};
+
+function toolChangesHtml(report, view) {
+  if (!report || report.status === "not_evaluated") return "";
+  const head = `<h3 class="subhead">${view.title}</h3>`;
+  if (report.status === "failed") {
+    return head + `<p class="help">Not compared: ${esc(report.reason || "")}.</p>`;
+  }
+  const side = (items) => items.length
+    ? items.map(item => `<code>${esc(item)}</code>`).join("<br>") : "—";
+  const rows = (report.changes || []).map(change => {
+    const cited = change.after_evidence.length ? change.after_evidence : change.before_evidence;
+    const owner = change.agent || change.server || "—";
+    return `<tr><td>${sevTag(change.severity)}</td>`
+      + `<td><strong>${esc(change.title)}</strong><br>${esc(change.description)}`
+      + (change.details || []).map(item => `<br><code>${esc(item)}</code>`).join("")
+      + `${change.confirmed ? "" : `<br><span class="evidence-tag">review required</span>`}</td>`
+      + `<td>${esc(owner)}${change.tool ? ` → <code>${esc(change.tool)}</code>` : ""}</td>`
+      + `<td>${side(change.before)}</td><td>${side(change.after)}</td>`
+      + `<td>${cited.map(item => esc(item.file + (item.line ? ":" + item.line
+        : item.pointer ? "#" + item.pointer : ""))).join("<br>") || "—"}</td></tr>`;
+  });
+  const missing = (report.incomplete || []).length
+    ? `<p class="help">${view.missing}: ${esc(report.incomplete.join("; "))}.</p>` : "";
+  if (!rows.length) {
+    return head + `<p class="help">${view[report.status] || ""}</p>` + missing;
+  }
+  return head + `<div class="tablewrap"><table id="${view.id}"><thead><tr>`
+    + `<th>Severity</th><th>Change</th><th>${view.owner}</th><th>Before</th><th>After</th>`
+    + `<th>Evidence</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>` + missing;
 }
 
 function renderVerdicts(drift, privileges, demo) {
@@ -2286,6 +2668,79 @@ function unknownsHtml(report) {
 }
 
 let agentModel = null;
+// Words first: a state is never told by color alone.
+const DATA_STATUS = {
+  missing_control: "A required control is missing.",
+  not_confirmed: "A required control is not confirmed. That is not proof that it is missing.",
+  no_open_control: "Every required control is confirmed.",
+  no_flow_found: "No way out was found for the classified data.",
+  not_classified: "The repository has no aibom-data.yaml, so it is not known which data is "
+    + "sensitive. These are the destinations that the code has.",
+};
+const SENDING = {
+  possible: "Can be sent", assumed: "Can be sent, if an assumption holds",
+  denied_by_policy: "Denied by the supplied policy", not_found: "No path in the code",
+};
+const CONTROL_STATE = { in_place: "✓ In place", missing: "✕ Missing", not_confirmed: "? Not confirmed" };
+
+function renderDataFlows(report) {
+  const shown = report && (report.error || report.flows.length || report.destinations.length
+    || report.not_known.length);
+  $("dataTab").hidden = !shown;
+  for (const id of ["dataFlows", "dataDestinations", "dataNotes"]) $(id).innerHTML = "";
+  if (!shown) return;
+  if (report.error) {
+    $("dataStatus").textContent = "The data manifest could not be used: " + report.error;
+    return;
+  }
+  $("dataStatus").textContent = DATA_STATUS[report.status] || report.status;
+  const cite = (ev) => forgeLink({ file: ev.file, line_start: ev.line },
+    ev.file + (ev.line ? ":" + ev.line : ev.pointer ? "#" + ev.pointer : ""),
+    report.source_url_template);
+  const cites = (items) => items.slice(0, 3).map(cite).join(", ");
+  const place = (external) => external === true ? "outside the organization"
+    : external === false ? "inside the organization" : "not stated whether outside";
+  const step = (s) => `<li>${esc(s.text)}<br>${cites(s.evidence)}`
+    + (s.assumption ? `<div class="muted">Assumed: ${esc(s.assumption)}</div>` : "") + "</li>";
+  const control = (c) => `<li><strong>${esc(CONTROL_STATE[c.state] || c.state)}</strong> `
+    + `${esc(c.kind.replace(/_/g, " "))}${c.required ? "" : ` <span class="muted">(not required)</span>`}`
+    + `<div class="muted">${esc(c.reason)}</div>${cites(c.evidence)}</li>`;
+  const seen = (o) => o.state !== "recorded" ? `<span class="muted">No record supplied</span>`
+    : `<strong>Recorded</strong>${o.last_seen ? ", last " + esc(o.last_seen) : ""}`
+      + `${o.note ? `<div class="muted">${esc(o.note)}</div>` : ""}<div>${cites(o.evidence)}</div>`;
+  if (report.flows.length) {
+    $("dataFlows").innerHTML = `<div class="tablewrap"><table id="dataFlowTable"><thead><tr>`
+      + `<th>Data → destination</th><th>Can it be sent?</th><th>Was it sent?</th><th>Controls</th>`
+      + `</tr></thead><tbody>` + report.flows.map(f => `<tr><td><strong>${esc(f.data)}</strong> `
+        + `(${esc(f.classification)}) → <strong>${esc(f.destination)}</strong>`
+        + `<div class="muted">${esc(place(f.external))}</div>`
+        + (f.agent ? `<div>by ${esc(f.agent)}</div>` : "") + `</td>`
+        + `<td><strong>${esc(SENDING[f.sending] || f.sending)}</strong>`
+        + `<ol class="affected-path">${f.steps.map(step).join("")}</ol></td>`
+        + `<td>${seen(f.observed)}</td>`
+        + `<td><ul class="data-controls">${f.controls.map(control).join("")}</ul></td></tr>`).join("")
+      + "</tbody></table></div>";
+  }
+  if (report.destinations.length) {
+    $("dataDestinations").innerHTML = `<h3>Destinations in the code</h3><div class="tablewrap">`
+      + `<table id="dataPlaces"><thead><tr><th>Destination</th><th>Kind</th><th>Used by</th>`
+      + `<th>Evidence</th></tr></thead><tbody>` + report.destinations.map(d =>
+        `<tr><td><strong>${esc(d.id)}</strong>${d.host && d.host !== d.id ? ` (${esc(d.host)})` : ""}`
+        + `<div class="muted">${esc(place(d.external))}</div></td>`
+        + `<td>${esc(d.kind.replace(/_/g, " "))}</td><td>${d.agents.map(esc).join("<br>")}</td>`
+        + `<td>${cites(d.evidence)}</td></tr>`).join("") + "</tbody></table></div>";
+  }
+  const notes = [
+    ...(report.flows_left_out ? [`${Number(report.flows_left_out)} more flows are left out.`] : []),
+    ...report.not_known.map(p => `Not known: ${esc(p.subject)}: ${esc(p.reason)} ${cites(p.evidence)}`),
+    ...report.incomplete.map(line => `Not read: ${esc(line)}`),
+  ];
+  if (notes.length) {
+    $("dataNotes").innerHTML = `<ul class="notice affected-notes">`
+      + notes.map(n => `<li>${n}</li>`).join("") + "</ul>";
+  }
+}
+
 function renderAgentSecurity(report, inventory) {
   const graphHost = $("agentGraph"), detailHost = $("agentDetail");
   const state = agentState(report);
@@ -2636,6 +3091,10 @@ document.addEventListener("click", (ev) => {
 });
 $("cancelScan").addEventListener("click", () => { if (activeScan) activeScan.abort(); });
 $("depsSearch").addEventListener("input", filterDeps);
+$("affectedStart").addEventListener("change", renderAffectedVersions);
+$("affectedForm").addEventListener("submit", (e) => { e.preventDefault(); findAffected(); });
+document.querySelectorAll("[data-change-stage]").forEach(b =>
+  b.addEventListener("click", () => setChangeStage(b.dataset.changeStage)));
 document.querySelectorAll("[data-deps-view]").forEach(b =>
   b.addEventListener("click", () => setDepsView(b.dataset.depsView)));
 $("depsFilter").addEventListener("change", filterDeps);

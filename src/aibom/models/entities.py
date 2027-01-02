@@ -235,6 +235,11 @@ class ToolCapability(BaseModel):
         description="The code requires a person to approve every call of the tool. False also "
         "when approval is decided at run time.",
     )
+    approval: str | None = Field(
+        default=None,
+        description="required (every call) | conditional (decided at run time) | not_required; "
+        "null when the setting could not be read or the framework's is not known.",
+    )
     source_evidence: list[Evidence] = Field(default_factory=list)
 
 
@@ -285,6 +290,14 @@ class Prompt(Entity):
     capabilities: list[ToolCapability] = Field(
         default_factory=list,
         description="Security-relevant operations proven inside directly bound tools.",
+    )
+    tool_approvals: dict[str, str | None] = Field(
+        default_factory=dict,
+        description="Approval setting per tool name; values as in ToolCapability.approval.",
+    )
+    tools_unresolved: bool = Field(
+        default=False,
+        description="The call has tools that could not be read, so tool_refs may be incomplete.",
     )
     ingestions: list[ToolIngestion] = Field(
         default_factory=list,

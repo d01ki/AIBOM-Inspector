@@ -1,0 +1,10 @@
+# Demo-only identity mapping. Role names are fictitious; no credentials here.
+schema_version: 1
+agents:
+  - agent_ref: "agent:support"
+    source: "app/agent.py:support"
+    identity_ref: "aws:role/demo-orders-admin"
+identities:
+  - id: "aws:role/demo-orders-admin"
+    provider: aws
+    policies: ["policy/orders.json"]

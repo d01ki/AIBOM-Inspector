@@ -19,6 +19,8 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
+from aibom.models.entities import ToolCapability, ToolIngestion
+
 SCHEMA_VERSION = "1.0"
 
 
@@ -83,6 +85,11 @@ class ToolOperation(BaseModel):
     action: str = Field(description="IAM action, e.g. s3:PutObject.")
     resource: str = Field(description="Requested ARN; '*' when unresolved.")
     resource_resolved: bool = False
+    resource_within: str | None = Field(
+        default=None,
+        description="A narrower bound than resource, from the fixed start of an object key. "
+        "Not used to evaluate policies.",
+    )
     hazard: str = Field(description="read | list | write | delete | secrets_read | admin")
     source_type: SourceType = SourceType.OBSERVED_STATIC
     derived_action: bool = Field(
@@ -132,6 +139,20 @@ class Permission(BaseModel):
     evidence: SecEvidence
 
 
+class ToolBinding(BaseModel):
+    """What the prompt analysis finds in the tools of a constructor.
+
+    The inventory has the same on each prompt, but an agent need not have one.
+    """
+
+    tool_refs: list[str] = Field(default_factory=list)
+    tool_approvals: dict[str, str | None] = Field(default_factory=dict)
+    capabilities: list[ToolCapability] = Field(default_factory=list)
+    ingestions: list[ToolIngestion] = Field(default_factory=list)
+    model_refs: list[str] = Field(default_factory=list)
+    model_stated: bool = Field(default=False, description="The constructor has a model argument.")
+
+
 class AgentRecord(BaseModel):
     id: str = Field(description="Manifest agent_ref when mapped, else agent:<file>:<symbol>.")
     source: str = Field(description="<file>:<symbol> of the constructor assignment.")
@@ -142,6 +163,9 @@ class AgentRecord(BaseModel):
     tool_ids: list[str] = Field(default_factory=list)
     mcp_tool_ids: list[str] = Field(
         default_factory=list, description="MCP tools exposed through connected servers."
+    )
+    binding: ToolBinding | None = Field(
+        default=None, exclude=True, description="For aibom.capability; not part of the report."
     )
     external_input: bool = Field(
         default=False, description="Agent instructions proven to reach untrusted input."
@@ -211,6 +235,9 @@ class McpConnectionRecord(BaseModel):
         description="require_approval: none | always | never | per_tool | unresolved",
     )
     exposed_tool_ids: list[str] = Field(default_factory=list)
+    approval_tool_ids: list[str] = Field(
+        default_factory=list, description="With approval 'per_tool': the tools that ask."
+    )
     unresolved_reason: str | None = None
     evidence: list[SecEvidence] = Field(default_factory=list)
 

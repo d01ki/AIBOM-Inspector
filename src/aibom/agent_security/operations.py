@@ -237,6 +237,7 @@ def _operation(
         action=spec.action,
         resource=resource,
         resource_resolved=resolved,
+        resource_within=None if resolved else _resource_within(spec, node, resolver),
         hazard=spec.hazard,
         source_type=SourceType.OBSERVED_STATIC,
         derived_action=spec.derived,
@@ -393,6 +394,29 @@ def _literal(resolver: ValueResolver, node: ast.AST | None) -> str | None:
     if value.resolved and isinstance(value.value, str) and value.value:
         return value.value
     return None
+
+
+def _resource_within(
+    spec: ActionSpec, call: ast.Call, resolver: ValueResolver
+) -> str | None:
+    """``Key=f"uploads/{name}"`` stays below ``uploads/`` whatever ``name`` is."""
+    if spec.resource != "s3_object":
+        return None
+    bucket = _literal(resolver, _argument(call, *spec.bucket_arg))
+    key = _argument(call, *spec.key_arg)
+    while isinstance(key, ast.BinOp) and isinstance(key.op, ast.Add):
+        key = key.left
+    prefix = None
+    if isinstance(key, ast.JoinedStr) and key.values:
+        first = key.values[0]
+        if isinstance(first, ast.Constant) and isinstance(first.value, str):
+            prefix = first.value
+    elif key is not None:
+        prefix = _literal(resolver, key)
+    # A wildcard in a key is an ordinary character there, and not in a pattern.
+    if bucket is None or not prefix or set(prefix) & set("*?"):
+        return None
+    return f"arn:aws:s3:::{bucket}/{prefix}*"
 
 
 def _resource(spec: ActionSpec, call: ast.Call, resolver: ValueResolver) -> tuple[str, bool]:

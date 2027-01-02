@@ -289,6 +289,80 @@ claim.
 - The symlink-escape test is skipped on Windows hosts without symlink
   privilege; the containment check itself is platform-independent.
 
+## Capability comparison
+
+`aibom diff --capabilities` only orders and compares what the other analyses found, so
+their limits above apply. In addition:
+
+- The target is known for boto3 calls: the bucket, and the key or its fixed start when
+  that is written in the call (`Key=f"team/{name}"`). A start that is put together
+  elsewhere is not followed, and files, commands, URLs and mail recipients have no
+  target. Widening one of those is not shown.
+- Outside boto3, an operation counts when a parameter of the tool reaches it. Reading
+  local files is not an operation yet.
+- A tool whose code is not in the repository, such as `HostedMCPTool`, is listed for
+  review when it is added. A change in its settings is not compared. What a remote MCP
+  server offers is only known from an [MCP manifest](mcp-manifest.md#limits).
+- An agent without a variable is known by its tools. If two such agents in one file
+  both change, they can be paired the wrong way round. Renaming an agent and changing
+  its tools at once reads as one agent removed and one added.
+- Approval is the setting in the code: `needs_approval`, `needsApproval`,
+  `toolApproval` and a literal `require_approval`. Whether a person really looks at the
+  request is not known, and other frameworks' settings read as `null`.
+- Effective permissions and executions are never checked; those fields exist so that
+  they are not mistaken for the policy evaluation.
+
+## Map of two revisions
+
+- Agents, identities and MCP servers are in the map of the Compare view and in
+  `change_graph` of `/api/diff`. The map of a single scan, the HTML report and the CLI
+  do not have them.
+- Handoffs, identities and MCP connections are known for the OpenAI Agents SDK in Python.
+  For TypeScript and plain model calls the map shows the model, prompts and tools.
+- A prompt has no name, so it is matched by its order in the file, as in the other
+  comparisons. A tool or server that moved to another file is one removed and one added.
+- An identity manifest is cited as a file, without a line. Recorded MCP tools are joined
+  to a server by the name that the code gives it.
+
+## What uses a component
+
+- A file counts as a user if it names a model, dataset or MCP server or imports an SDK. A
+  file that only imports such a file is not followed, and neither is a dataset through a
+  training loop into the model that it trains.
+- Only known AI packages can be a start. Imports are searched for them and for the packages
+  that need them. A package whose import name differs from its name is found only if it is
+  in the linker's table, and PHP and Ruby imports are not read.
+- If a lockfile has several versions of a package, the inventory has one of them, so a
+  search for another version finds nothing.
+- Code in tests, examples and docs is left out. A component used only there is an error
+  that says so.
+- On the web server the answer comes from the kept scan, for 15 minutes by default.
+
+## Pull request summary
+
+- It shows what `aibom diff --capabilities --mcp-manifest` finds, so those limits apply.
+  Privilege drift (`--agent-privileges`) and [data flows](data-manifest.md) are not in it.
+- "Not known in the candidate" lists what the candidate has, whether or not it is new.
+- Evidence is given as `file:line`, not as a link.
+- Coverage counts files. A percentage that falls because files were added in a language
+  without path analysis is shown, but does not change the result.
+
+## Data flows
+
+- The classification, approvals and records are what the project states. The tool checks
+  that a named document exists, not what is in it.
+- A flow is found per agent: it gets the data and has a way out. The value itself is not
+  followed, so a tool that returns only a summary of the data counts as well. Data that
+  code outside of an agent's tools sends is not found, and neither is a tool that reads the
+  data and sends it on by itself, without an argument from the model.
+- Only the model's provider is taken as the destination of a model call. An endpoint from an
+  environment variable (`OPENAI_BASE_URL`), a proxy or a gateway is not seen.
+- A host is named only if the code fixes it at the call, as a text or a module constant.
+  For a TypeScript or JavaScript tool the address must be on the line of the call.
+- Cloud reads, handoffs and MCP connections are known for the OpenAI Agents SDK in Python.
+  For other agents, name the data by `tools` or `prompts`.
+- What a local (stdio) MCP server sends on is listed as not known.
+
 ## Confidential text in reports
 
 Redaction works on patterns. It can miss a credential in a form it does not know

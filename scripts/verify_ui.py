@@ -169,6 +169,7 @@ _ENUM_KEYS = frozenset({
     "usage", "change_type", "bomFormat", "specVersion", "edge_type", "reachable",
     "strength", "privileged", "impact", "confidence_level", "lifecycle", "match",
     "severity_rule", "operation_class", "effect", "decision", "mode", "level",
+    "change", "sending",
 })
 
 
@@ -226,7 +227,8 @@ def _injection_checks(page: Any, port: int) -> tuple[dict[str, Any], list[str]]:
         response = route.fetch()
         route.fulfill(response=response, json=_taint(response.json()))
 
-    patterns = ("**/api/demo", "**/api/diff/demo*", "**/api/agent-drift/demo*")
+    patterns = ("**/api/demo", "**/api/diff/demo*", "**/api/agent-drift/demo*",
+                "**/api/demo/affected*")
     for pattern in patterns:
         page.route(pattern, tainted)
     count = "() => [window.__xss || 0, document.querySelectorAll('[data-pwned]').length]"
@@ -241,6 +243,12 @@ def _injection_checks(page: Any, port: int) -> tuple[dict[str, Any], list[str]]:
             page.wait_for_selector("#graph svg", timeout=60_000)
             # Opens the detail panel, which renders names and evidence too.
             page.locator("#graph .node circle").first.dispatch_event("click")
+            # The names in the list are tainted too, and the server knows none of them.
+            page.evaluate("""() => { const pick = document.querySelector('#affectedStart');
+              pick.add(new Option('openai', 'sdk:openai')); pick.value = 'sdk:openai';
+              document.querySelector('#affectedVersion').value = ''; }""")
+            page.locator("#affectedRun").click()
+            page.wait_for_selector("#affectedTable", timeout=60_000)
     checks["sample"] = page.evaluate(count)
     for button in ("#compareDemoPy", "#driftDemoPolicy", "#driftDemoMcp"):
         page.goto(f"http://127.0.0.1:{port}/#compare")
@@ -296,12 +304,279 @@ def _revision_checks(page: Any, port: int) -> tuple[dict[str, Any], list[str]]:
     return checks, failures
 
 
+def _tool_change_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any], list[str]]:
+    """ "What agents can do" and "MCP servers": a row per change, the review marked, and
+    no markup from names."""
+    from aibom.agent_security.analyzer import analyze
+    from aibom.capability_drift import compare_capabilities
+    from aibom.mcp_manifest import DEFAULT_MCP_MANIFEST, compare_mcp, find_mcp_manifest
+    from aibom.service import run_scan
+
+    def scanned(name: str) -> Any:
+        root = ROOT / "examples" / "capability-drift" / name
+        inventory = run_scan(root).inventory
+        return inventory, analyze(root, inventory)
+
+    def recorded(name: str) -> Any:
+        return find_mcp_manifest(ROOT / "examples" / "mcp-manifest" / name, DEFAULT_MCP_MANIFEST)
+
+    base, manifest = scanned("baseline"), recorded("baseline")
+    reports = []
+    for name in ("candidate", "unreadable"):
+        side = scanned(name)
+        reports.append(("capabilities", name, compare_capabilities(
+            base[0], side[0], base[1], side[1])))
+    for name in ("candidate", "unavailable"):
+        reports.append(("mcp", name, compare_mcp(manifest, recorded(name))))
+
+    checks: dict[str, Any] = {}
+    failures: list[str] = []
+    page.set_viewport_size({"width": 1280, "height": 1000})
+    for (key, name, result), tainted in [(item, flag) for item in reports for flag in (0, 1)]:
+        report = result.model_dump(mode="json")
+        sent = _taint(report) if tainted else report
+
+        # Playwright passes the request as a second argument, so the rest is keyword-only.
+        def fulfill(route: Any, *, key: str = key, sent: Any = sent) -> None:
+            response = route.fetch()
+            route.fulfill(response=response, json={**response.json(), key: sent})
+
+        table = {"capabilities": "#capabilityChanges", "mcp": "#mcpChanges"}[key]
+        page.route("**/api/diff/demo*", fulfill)
+        page.goto(f"http://127.0.0.1:{port}/#compare")
+        page.locator("#compareDemoPy").click()
+        page.wait_for_selector(table, timeout=10_000)
+        page.unroute("**/api/diff/demo*")
+        rows = page.locator(f"{table} tbody tr").all_inner_texts()
+        label = f"{key} {name}" + (" tainted" if tainted else "")
+        checks[label] = rows
+        if len(rows) != len(report["changes"]):
+            failures.append(f"{label}: {len(rows)} rows for {len(report['changes'])} changes")
+        if tainted and page.locator("[data-pwned]").count():
+            failures.append(f"{label}: repository data rendered as markup")
+        if not tainted:
+            marked = ["review required" in row.lower() for row in rows]
+            if marked != [not change["confirmed"] for change in report["changes"]]:
+                failures.append(f"{label}: review marks are wrong: {rows}")
+            page.locator(table).locator("xpath=../..").screenshot(
+                path=str(out / f"ui-{DEMOS}-{key}-{name}.png")
+            )
+        page.goto("about:blank")  # the next table must not be this one
+    return checks, failures
+
+
+def _change_graph_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any], list[str]]:
+    """One map for two revisions: from an agent to its model, tool and identity and their
+    evidence, marks besides color, a cycle that ends, and no markup from names."""
+    from aibom.agent_security.analyzer import analyze
+    from aibom.change_graph import Revision, compare_graphs
+    from aibom.mcp_manifest import DEFAULT_MCP_MANIFEST, find_mcp_manifest
+    from aibom.service import run_scan
+
+    def revision(name: str) -> Any:
+        root = ROOT / "examples" / "change-graph" / name
+        scan = run_scan(root)
+        return Revision(scan=scan, agents=analyze(root, scan.inventory),
+                        mcp=find_mcp_manifest(root, DEFAULT_MCP_MANIFEST))
+
+    marks = {"added": "+", "removed": "\u2212", "changed": "\u0394", "unconfirmed": "?"}
+    checks: dict[str, Any] = {}
+    failures: list[str] = []
+    page.set_viewport_size({"width": 1400, "height": 1000})
+    base = revision("baseline")
+    for name, tainted in (("candidate", 0), ("unreadable", 0), ("candidate", 1)):
+        graph = compare_graphs(base, revision(name)).model_dump(mode="json")
+        templates = {side: f"https://forge.example/{side}/{{path}}#L{{line}}"
+                     for side in ("baseline", "candidate")}
+        graph["source_url_templates"] = templates
+        loop = next(n for n in graph["nodes"] if n["type"] == "agent")
+        graph["edges"].append({**graph["edges"][0], "id": "rel:self", "type": "delegates_to",
+                               "source": loop["id"], "target": loop["id"], "change": "added"})
+        sent = _taint(graph) if tainted else graph
+
+        def fulfill(route: Any, *, sent: Any = sent) -> None:
+            response = route.fetch()
+            route.fulfill(response=response, json={**response.json(), "change_graph": sent})
+
+        page.route("**/api/diff/demo*", fulfill)
+        page.goto(f"http://127.0.0.1:{port}/#compare")
+        page.locator("#compareDemoPy").click()
+        page.wait_for_selector("#graphChanges", timeout=10_000)
+        page.unroute("**/api/diff/demo*")
+        label = f"{name}" + (" tainted" if tainted else "")
+        agent = page.locator("#compareDepGraph .node[aria-label*='support']").first
+        if tainted:
+            agent.locator("circle").dispatch_event("click")
+            page.locator("#graphChanges [data-select]").first.click()
+            if page.locator("[data-pwned]").count():
+                failures.append(f"change graph {label}: repository data rendered as markup")
+            continue
+        drawn = {kind: page.locator(f"#compareDepGraph .c-{kind} > .change-mark")
+                 .all_text_contents() for kind in marks}
+        wanted = {kind: sum(n["change"] == kind for n in graph["nodes"]) for kind in marks}
+        for kind, mark in marks.items():
+            if drawn[kind] != [mark] * wanted[kind]:
+                failures.append(f"change graph {label}: {kind} nodes marked {drawn[kind]}")
+        edge_marks = page.locator("#compareDepGraph .edge-mark").count()
+        if edge_marks != sum(e["change"] != "unchanged" for e in graph["edges"]):
+            failures.append(f"change graph {label}: {edge_marks} relations are marked")
+        rows = page.locator("#graphChanges tbody tr").all_inner_texts()
+        width = page.evaluate("() => document.getElementById('compareDepGraph')._W")
+        if width > 1400:
+            failures.append(f"change graph {label}: the cycle spread the map to {width}px")
+        # By keyboard: the agent, then each thing it is connected to, then that one's evidence.
+        reached = {}
+        for kind in ("model", "tool", "identity"):
+            agent.focus()
+            page.keyboard.press("Enter")
+            near = page.locator("#compareDepDetail li", has_text=f"({kind})").first
+            near.locator("button[data-near]").first.focus()
+            page.keyboard.press("Enter")
+            panel = page.locator("#compareDepDetail")
+            reached[kind] = {
+                "title": panel.locator(".dt-type").inner_text(),
+                "link": panel.locator("a.src").first.get_attribute("href"),
+                "focused": page.evaluate("() => document.activeElement.getAttribute('aria-label')"),
+            }
+            if (not reached[kind]["title"].lower().startswith(kind)
+                    or "https://forge.example/" not in str(reached[kind]["link"])
+                    or f", {kind}" not in str(reached[kind]["focused"])):
+                failures.append(f"change graph {label}: {kind} not reached: {reached[kind]}")
+        agent.locator("circle").click()
+        page.locator("#compareDepStages").scroll_into_view_if_needed()
+        page.locator("#compareDepGraph").locator("xpath=ancestor::div[contains(@class,"
+                                                 "'graphgrid')]").screenshot(
+            path=str(out / f"ui-{DEMOS}-change-graph-{name}.png"))
+        page.locator("#compareDepChanges").screenshot(
+            path=str(out / f"ui-{DEMOS}-change-graph-{name}-rows.png"))
+        stages = {}
+        for stage, side in (("before", "before"), ("after", "after"), ("changes", None)):
+            page.locator(f"[data-change-stage={stage}]").click()
+            stages[stage] = page.locator("#compareDepGraph .node").count()
+            if side and stages[stage] != sum(n[side] is not None for n in graph["nodes"]):
+                failures.append(f"change graph {label}: {stage} shows {stages[stage]} nodes")
+        checks[label] = {"marks": drawn, "rows": len(rows), "reached": reached, "stages": stages,
+                         "width": width, "status": page.locator("#compareDepStatus").inner_text()}
+        page.goto("about:blank")
+    return checks, failures
+
+
+def _affected_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any], list[str]]:
+    """"What uses it?": the table is the API's answer, and a limit that was hit is said."""
+    failures: list[str] = []
+    page.set_viewport_size({"width": 1280, "height": 1000})
+    page.goto(f"http://127.0.0.1:{port}/")
+    page.locator("#runDemo").click()
+    page.wait_for_selector("#securitySummary .headline", timeout=60_000)
+    page.locator('[data-tab="graph"]').click()
+
+    def search(depth: int) -> dict[str, Any]:
+        page.locator("#affectedDepth").fill(str(depth))
+        with page.expect_response(lambda r: "/affected?" in r.url) as response:
+            page.locator("#affectedDepth").press("Enter")
+        page.wait_for_function(
+            "() => /found|No use/.test(document.querySelector('#affectedStatus').textContent)"
+        )
+        answer: dict[str, Any] = response.value.json()
+        return answer
+
+    page.locator("#affectedStart").select_option("sdk:openai")
+    checks: dict[str, Any] = {"versions": page.locator("#affectedVersion option").all_inner_texts()}
+    answer = search(10)
+    rows = page.locator("#affectedTable tbody tr")
+    checks |= {"status": page.locator("#affectedStatus").inner_text(), "rows": rows.count()}
+    if rows.count() != len(answer["items"]) or not rows.count():
+        failures.append("affected: the table does not have the API's items")
+    steps = page.locator("#affectedTable .affected-path > li").count()
+    if steps != sum(len(item["path"]) for item in answer["items"]):
+        failures.append("affected: a path lacks a step")
+    if "uv.lock:" not in rows.last.inner_text():
+        failures.append("affected: the path of the last row cites no lockfile line")
+    page.locator("#affectedSection").screenshot(path=str(out / f"ui-{DEMOS}-affected.png"))
+    search(1)
+    checks["limited"] = page.locator("#affectedResult .affected-notes").inner_text()
+    if "Stopped at the limit of 1 steps" not in checks["limited"]:
+        failures.append("affected: the depth limit is not reported")
+    page.set_viewport_size({"width": 390, "height": 900})
+    checks["overflow_390"] = page.evaluate(
+        "() => document.documentElement.scrollWidth - document.documentElement.clientWidth"
+    )
+    if checks["overflow_390"] > 0:
+        failures.append("affected: the page scrolls sideways at 390 px")
+    page.locator("#affectedSection").screenshot(path=str(out / f"ui-{DEMOS}-affected-390.png"))
+    return checks, failures
+
+
+def _data_flow_checks(page: Any, port: int, out: Path) -> tuple[dict[str, Any], list[str]]:
+    """The example's data flows: can be sent, was sent and the controls are told apart."""
+    from aibom.agent_security.analyzer import analyze
+    from aibom.data_flows import data_flows
+    from aibom.data_manifest import DEFAULT_DATA_MANIFEST, load_data_manifest
+    from aibom.service import run_scan
+
+    root = Path(__file__).parents[1] / "examples" / "data-flows"
+    scan = run_scan(root)
+    agents = analyze(root, scan.inventory, display_target="data-flows")
+    report = data_flows(
+        scan, agents, load_data_manifest(root, DEFAULT_DATA_MANIFEST), root
+    ).model_dump(mode="json")
+    failures: list[str] = []
+    checks: dict[str, Any] = {}
+
+    def sample(change: dict[str, Any] | None) -> None:
+        def answer(route: Any) -> None:
+            response = route.fetch()
+            payload = response.json()
+            route.fulfill(
+                response=response, json=payload | ({"data_flows": change} if change else {})
+            )
+
+        page.route("**/api/demo", answer)
+        page.goto(f"http://127.0.0.1:{port}/")
+        page.locator("#runDemo").click()
+        page.wait_for_selector("#securitySummary .headline", timeout=60_000)
+        page.locator("#dataTab").click()
+        page.unroute("**/api/demo")
+
+    page.set_viewport_size({"width": 1280, "height": 1000})
+    sample(None)
+    checks["without_manifest"] = page.locator("#dataStatus").inner_text()
+    if "no aibom-data.yaml" not in checks["without_manifest"]:
+        failures.append("data flows: the missing manifest is not reported")
+    if page.locator("#dataPlaces tbody tr").count() == 0:
+        failures.append("data flows: the sample's destinations are not listed")
+    sample(report)
+    text = page.locator("#dataFlowTable").inner_text()
+    rows = page.locator("#dataFlowTable tbody tr").count()
+    checks |= {"rows": rows, "status": page.locator("#dataStatus").inner_text()}
+    if rows != len(report["flows"]):
+        failures.append("data flows: the table does not have the report's flows")
+    for words in ("Can be sent", "No path in the code", "Recorded", "No record supplied",
+                  "In place", "Missing", "Not confirmed"):
+        if words not in text:
+            failures.append(f"data flows: '{words}' is not shown")
+    page.locator("#dataSection").screenshot(path=str(out / f"ui-{DEMOS}-data-flows.png"))
+    page.set_viewport_size({"width": 390, "height": 900})
+    checks["overflow_390"] = page.evaluate(
+        "() => document.documentElement.scrollWidth - document.documentElement.clientWidth"
+    )
+    if checks["overflow_390"] > 0:
+        failures.append("data flows: the page scrolls sideways at 390 px")
+    sample(_taint(report))
+    checks["injection"] = page.evaluate(
+        "() => [window.__xss || 0, document.querySelectorAll('[data-pwned]').length]"
+    )
+    if any(checks["injection"]):
+        failures.append("data flows: repository data was rendered as markup")
+    return checks, failures
+
+
 def _graph_checks(page: Any, host: str, legend: str, detail: str) -> dict[str, Any]:
     """Count nodes/edges/arrows in one graph and read the best-connected node's panel."""
     checks: dict[str, Any] = {
         "nodes": page.locator(f"#{host} .node").count(),
-        "edges": page.locator(f"#{host} line.edge").count(),
-        "edges_with_arrow": page.locator(f"#{host} line.edge[marker-end]").count(),
+        "edges": page.locator(f"#{host} .edge").count(),
+        "edges_with_arrow": page.locator(f"#{host} .edge[marker-end]").count(),
         "edges_with_evidence": page.evaluate(
             "(h) => (document.getElementById(h)._links || [])"
             ".filter(l => l.evidence && l.evidence.length).length",
@@ -395,6 +670,18 @@ def run_demos(out: Path) -> int:
             failures += problems
             checks, problems = _revision_checks(page, port)
             report["checks"]["revisions"] = checks
+            failures += problems
+            checks, problems = _tool_change_checks(page, port, out)
+            report["checks"]["tool-changes"] = checks
+            failures += problems
+            checks, problems = _change_graph_checks(page, port, out)
+            report["checks"]["change-graph"] = checks
+            failures += problems
+            checks, problems = _affected_checks(page, port, out)
+            report["checks"]["affected"] = checks
+            failures += problems
+            checks, problems = _data_flow_checks(page, port, out)
+            report["checks"]["data-flows"] = checks
             failures += problems
             checks, problems = _injection_checks(page, port)
             report["checks"]["injection"] = checks

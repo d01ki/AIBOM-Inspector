@@ -117,6 +117,11 @@ _SOURCE_ECOSYSTEM = {
 }
 
 
+# What a line must have for any pattern of `_import_pattern` to match it; a Go import
+# is only a quoted path.
+_RE_MAYBE_IMPORT = re.compile(r"import|require|from|use|using|extern|\"")
+
+
 def link_components(inventory: Inventory, root: str | Path) -> None:
     """Add evidence-backed AI component edges to ``inventory`` in place."""
     base = Path(root).resolve()
@@ -151,6 +156,47 @@ def link_components(inventory: Inventory, root: str | Path) -> None:
         ]
         if candidates:
             _link_component_to_packages(inventory, component, candidates, reader)
+
+
+def import_places(
+    inventory: Inventory, root: str | Path, packages: Iterable[Package]
+) -> dict[str, list[Evidence]]:
+    """The first line of every source file that imports one of ``packages``, by package id."""
+    base = Path(root).resolve()
+    if base.is_file():
+        base = base.parent
+    patterns: dict[str, list[tuple[Package, re.Pattern[str]]]] = {}
+    for package in packages:
+        pattern = _import_pattern(package)
+        if pattern is not None:
+            patterns.setdefault((package.ecosystem or "").lower(), []).append((package, pattern))
+    found: dict[str, list[Evidence]] = {}
+    for rel in inventory.stats.source_files:
+        wanted = patterns.get(_SOURCE_ECOSYSTEM.get(Path(rel).suffix.lower(), ""))
+        if not wanted:
+            continue
+        # A new reader per file: nothing of the repository stays in memory.
+        lines = [
+            (number, line)
+            for number, line in enumerate(_SourceReader(base).lines(rel) or [], 1)
+            if _RE_MAYBE_IMPORT.search(line)
+        ]
+        for package, pattern in wanted:
+            hit = next((item for item in lines if pattern.search(item[1])), None)
+            if hit is not None:
+                found.setdefault(package.id, []).append(
+                    Evidence(
+                        file=rel,
+                        line_start=hit[0],
+                        line_end=hit[0],
+                        snippet=hit[1].strip()[:200],
+                        matched_pattern="package-import",
+                        confidence=0.85,
+                        detector_id=DETECTOR_ID,
+                        kind="link",
+                    )
+                )
+    return found
 
 
 def _provider_of(entity: Entity) -> str | None:

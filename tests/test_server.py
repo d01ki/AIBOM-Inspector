@@ -391,6 +391,92 @@ def test_repository_compare_includes_agent_privileges_when_mapped() -> None:
     assert any(c["gates"] for c in priv["report"]["changes"])
 
 
+def test_repository_compare_says_what_agents_can_do() -> None:
+    example = PRIV.parent / "capability-drift"
+
+    @contextmanager
+    def clone(_url: str, *, ref: str | None = None) -> Iterator[Path]:
+        yield example / ("candidate" if ref == "head" else "baseline")
+
+    app = create_app()
+    app.dependency_overrides[get_cloner] = lambda: clone
+    body = TestClient(app).post(
+        "/api/diff",
+        json={"repo_url": "https://github.com/o/r", "base_ref": "base", "head_ref": "head"},
+    ).json()
+    report = body["capabilities"]
+    assert body["components_identical"] is True
+    assert {c["kind"] for c in report["changes"]} == {"access_changed", "approval_weakened"}
+    assert str(example) not in json.dumps(report)
+
+
+def _compare_examples(head: Path, base: Path) -> dict[str, Any]:
+    @contextmanager
+    def clone(_url: str, *, ref: str | None = None) -> Iterator[Path]:
+        yield head if ref == "head" else base
+
+    app = create_app()
+    app.dependency_overrides[get_cloner] = lambda: clone
+    body: dict[str, Any] = TestClient(app).post(
+        "/api/diff",
+        json={"repo_url": "https://github.com/o/r", "base_ref": "base", "head_ref": "head"},
+    ).json()
+    return body
+
+
+def test_repository_compare_includes_recorded_mcp_servers(tmp_path: Path) -> None:
+    example = PRIV.parent / "mcp-manifest"
+    body = _compare_examples(example / "candidate", example / "baseline")
+    assert body["components_identical"] is True
+    assert body["mcp"]["status"] == "changed"
+    assert str(example) not in json.dumps(body["mcp"])
+    assert _compare_examples(tmp_path, tmp_path)["mcp"]["status"] == "not_evaluated"
+    (tmp_path / "aibom-mcp.json").write_text("{", encoding="utf-8")
+    failed = _compare_examples(tmp_path, example / "baseline")["mcp"]
+    assert failed["status"] == "failed"
+    assert str(tmp_path) not in failed["reason"]
+
+
+def test_repository_compare_has_one_map_for_both_revisions(tmp_path: Path) -> None:
+    example = PRIV.parent / "change-graph"
+    body = _compare_examples(example / "candidate", example / "baseline")
+    graph = body["change_graph"]
+    assert graph["status"] == "changed"
+    assert {n["type"] for n in graph["nodes"]} >= {"agent", "model", "tool", "identity"}
+    assert set(graph["source_url_templates"]) == {"baseline", "candidate"}
+    assert str(example) not in json.dumps(graph)
+    # Each revision's own map stays as it was.
+    assert {n["type"] for n in body["candidate"]["graph"]["nodes"]}.isdisjoint({"identity"})
+    (tmp_path / "aibom-identity.yaml").write_text("agents: 3\n", encoding="utf-8")
+    (tmp_path / "aibom-mcp.json").write_text("{", encoding="utf-8")
+    graph = _compare_examples(tmp_path, example / "baseline")["change_graph"]
+    agents = [n for n in graph["nodes"] if n["type"] == "agent"]
+    assert agents and {n["change"] for n in agents} == {"unconfirmed"}
+
+
+def test_a_broken_manifest_is_not_reported_as_no_capability_change(tmp_path: Path) -> None:
+    (tmp_path / "aibom-identity.yaml").write_text("agents: 3\n", encoding="utf-8")
+
+    @contextmanager
+    def clone(_url: str, *, ref: str | None = None) -> Iterator[Path]:
+        yield tmp_path
+
+    app = create_app()
+    app.dependency_overrides[get_cloner] = lambda: clone
+    body = TestClient(app).post(
+        "/api/diff",
+        json={"repo_url": "https://github.com/o/r", "base_ref": "base", "head_ref": "head"},
+    ).json()
+    assert body["capabilities"]["status"] == "failed"
+    assert body["capabilities"]["reason"]
+
+
+def test_the_demo_says_that_only_the_input_changed(client: TestClient) -> None:
+    body = client.post("/api/diff/demo").json()
+    assert body["drift"]["security_boundary_changed"] is True
+    assert body["capabilities"]["status"] == "no_change"
+
+
 def test_repository_compare_without_identity_manifest_is_not_evaluated(
     client: TestClient,
 ) -> None:
@@ -627,3 +713,49 @@ def test_cors_allows_only_the_listed_origins(monkeypatch: pytest.MonkeyPatch) ->
         "Access-Control-Request-Headers": "content-type"})
     assert preflight.status_code == 200
     assert preflight.headers["access-control-allow-origin"] == "https://b.example"
+
+
+def test_a_kept_scan_answers_what_uses_a_component(client: TestClient) -> None:
+    payload = client.post("/api/scan", json={"repo_url": "https://github.com/acme/demo"}).json()
+    refs = {start["ref"] for start in payload["usage_starts"]}
+    assert {"sdk:openai", "model:gpt-4o-mini", "dataset:imdb"} <= refs
+    url = f"/api/results/{payload['result_id']}/affected"
+    found = client.get(url, params={"start": "sdk:openai"})
+    assert found.status_code == 200
+    items = {(i["type"], i["label"]) for i in found.json()["items"]}
+    assert ("file", "app.py") in items and ("model", "gpt-4o-mini") in items
+    cut = client.get(url, params={"start": "sdk:openai", "max_items": 1}).json()
+    assert len(cut["items"]) == 1 and cut["truncated"][0]["limit"] == "items"
+
+
+def test_the_search_for_users_rejects_bad_requests(client: TestClient) -> None:
+    demo = "/api/demo/affected"
+    assert client.get(demo, params={"start": "sdk:openai"}).status_code == 200
+    unknown = client.get(demo, params={"start": "model:nope"})
+    assert unknown.status_code == 400 and "no model named nope" in unknown.json()["detail"]
+    assert client.get(demo).status_code == 422
+    for bad in ({"max_depth": 0}, {"max_depth": 51}, {"max_items": 2001}):
+        assert client.get(demo, params={"start": "sdk:openai"} | bad).status_code == 422, bad
+    gone = client.get("/api/results/none/affected", params={"start": "sdk:openai"})
+    assert gone.status_code == 404
+
+
+def test_a_scan_returns_where_data_can_go(tmp_path: Path) -> None:
+    example = Path(__file__).parents[1] / "examples" / "data-flows"
+
+    def cloned(root: Path) -> TestClient:
+        @contextmanager
+        def clone(url: str, **_: object) -> Iterator[Path]:
+            yield root
+
+        app = create_app()
+        app.dependency_overrides[get_cloner] = lambda: clone
+        return TestClient(app)
+
+    body = {"repo_url": "https://github.com/acme/demo"}
+    flows = cloned(example).post("/api/scan", json=body).json()["data_flows"]
+    assert flows["status"] == "missing_control" and flows["counts"]["recorded"] == 3
+    (tmp_path / "aibom-data.yaml").write_text("schema_version: 9\n", encoding="utf-8")
+    broken = cloned(tmp_path).post("/api/scan", json=body)
+    assert broken.status_code == 200
+    assert "schema_version" in broken.json()["data_flows"]["error"]

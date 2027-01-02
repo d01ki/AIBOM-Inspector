@@ -62,6 +62,29 @@ an AI package, so a large lockfile does not flood the map; edges are drawn only
 between drawn nodes. Not linked yet: `bun.lock` / `bun.lockb`,
 PHP/Ruby imports, and models whose ID is chosen at run time.
 
+`affected.affected_by` reads the map of one revision backwards, from a model, MCP server,
+SDK or dataset to everything that uses it. It is the only step that follows relations from
+one to the next: a shortest-path search that visits a component once, prefers proven to
+assumed relations, and reports the limit that stopped it.
+
+`data_flows.data_flows` joins the same agents with `aibom-data.yaml` (`data_manifest.py`):
+who gets classified data, which ways out that agent has, and the state of each control.
+
+`change_graph.compare_graphs` lays two revisions over each other for `/api/diff` and
+the Compare view. It adds agents and what they use, from the analyses that know it:
+
+| Edge | Source | Evidence |
+|---|---|---|
+| `agent -uses_model/uses_prompt/invokes-> ...` | `capability.py` | the agent's constructor or the model call |
+| `agent/mcp server -runs_as-> identity` | `aibom-identity.yaml` | the manifest; a declaration, not a check |
+| `agent -connects_to-> mcp server` | `agent_security/mcp.py` | the constructor and the client |
+| `agent -delegates_to-> agent` | `agent_security/analyzer.py` | the handoff or agent-as-tool entry |
+| `recorded tool -served_by-> mcp server` | `aibom-mcp.json` | the place in the manifest |
+
+What changed inside an agent or a recorded tool is taken from `capability_drift.py` and
+`mcp_manifest.py`, not judged again. The result is a flat list: nothing walks along the
+relations, and the map's layout leaves out the links that close a cycle.
+
 ## Identity
 
 `identity.assign_ids` runs once, after every collector and resolver. `Entity.id`
@@ -108,6 +131,10 @@ so unrelated line movement does not become remove/add noise. A newly proven
 untrusted path into a system/developer prompt is a high-severity
 `exposure_added` change even when the two revisions have identical component
 sets.
+
+`pr_summary.summarize` judges nothing again: it puts the component, path, capability and
+MCP comparisons and both coverages into one result, and keeps "no change" apart from "not
+analyzed". `render_markdown` treats every text from the scanned code as hostile.
 
 `build_impact_paths` is stricter than a graph reachability join. It requires a
 direct agent tool binding, a bounded flow from a tool parameter into a
@@ -224,6 +251,18 @@ Inventory (run_scan) ──────────────►│  tool comp
 | `mcp.py` | Static MCP server / client / config graph and tool-filter evaluation (P1-A) |
 | `registry.py` | Operator-supplied approved-agent registry (P1) |
 | `sarif.py` | SARIF 2.1.0 log for privilege-drift additions (P1) |
+
+### One form for capabilities
+
+`capability.py` translates the operations of the inventory (`ToolCapability`,
+`ToolIngestion`) and of the agent security report (`ToolOperation`, MCP connections,
+delegations, verdicts) into `AgentProfile -> ToolProfile -> Capability`. It detects
+nothing itself, and turns what an analysis could not read into a `Gap`.
+`capability_drift.py` compares two such lists. New detectors extend the sources; only a
+new *kind* needs an entry in the translation tables.
+
+`mcp_manifest.py` stands beside both: it reads the recorded `tools/list` answers of
+`aibom-mcp.json` and compares two of them. Nothing in it comes from the scanned code.
 
 ## Backward-compatibility risks
 

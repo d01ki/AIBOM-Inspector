@@ -15,6 +15,8 @@ the CLI, and returns JSON or HTML. It also serves the web UI from `/`.
 payload; kept in memory for `AIBOM_RESULT_TTL_SECONDS`, default 900, at most
 `AIBOM_RESULT_CACHE_SIZE`, default 16) without cloning again. An unknown or
 expired id is a 404 and the UI falls back to `POST /api/report|sarif`.
+`GET /api/results/{result_id}/affected?start=…` and `GET /api/demo/affected` search the
+kept scan for what uses a component; an unknown start is a 400.
 
 ## Source
 

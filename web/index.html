@@ -185,6 +185,7 @@
         <button type="button" role="tab" class="result-tab" data-tab="deps" aria-selected="false">Dependencies <span class="tab-count" id="tabCountDeps"></span></button>
         <button type="button" role="tab" class="result-tab" data-tab="graph" aria-selected="false">AI usage map</button>
         <button type="button" role="tab" class="result-tab" data-tab="agent" aria-selected="false" id="agentTab">Agent paths</button>
+        <button type="button" role="tab" class="result-tab" data-tab="data" aria-selected="false" id="dataTab" hidden>Data flows</button>
         <button type="button" role="tab" class="result-tab" data-tab="inventory" aria-selected="false">Inventory <span class="tab-count" id="tabCountInventory"></span></button>
         <button type="button" role="tab" class="result-tab" data-tab="compliance" aria-selected="false">SBOM fields</button>
       </nav>
@@ -302,6 +303,20 @@
           </div>
           <div class="card detail" id="graphDetail"></div>
         </div>
+        <div class="affected" id="affectedSection" hidden>
+          <h3 id="affected-title">What uses it?</h3>
+          <p class="section-description">Choose a model, an MCP server, an SDK or a dataset to
+            see the agents, prompts, tools and files that depend on it, and why.</p>
+          <form id="affectedForm" class="affected-form" aria-labelledby="affected-title">
+            <label>Component <select id="affectedStart"></select></label>
+            <label id="affectedVersionField">Version <select id="affectedVersion"></select></label>
+            <label>Steps to follow
+              <input id="affectedDepth" type="number" min="1" max="50" value="10" required></label>
+            <button type="submit" id="affectedRun">Find users</button>
+          </form>
+          <div id="affectedStatus" role="status"></div>
+          <div id="affectedResult"></div>
+        </div>
       </section>
 
       <section class="tab-panel" id="agentSection" data-panel="agent" aria-labelledby="agent-title" hidden>
@@ -331,6 +346,21 @@
           <div class="card detail sec-detail" id="agentDetail"></div>
         </div>
         <div id="agentUnknowns" class="sec-unknowns"></div>
+      </section>
+
+      <section class="tab-panel" id="dataSection" data-panel="data" aria-labelledby="data-title" hidden>
+        <div class="section-head">
+          <div>
+            <h2 id="data-title">Data flows</h2>
+            <p class="section-description">Where classified data can be sent, and which controls
+              are confirmed. “Can be sent” means that the code has both ends, not that it was
+              sent; only a record that the project supplies can show that.</p>
+          </div>
+        </div>
+        <div id="dataStatus" class="notice" role="status"></div>
+        <div id="dataFlows"></div>
+        <div id="dataDestinations"></div>
+        <div id="dataNotes"></div>
       </section>
 
       <section class="tab-panel" id="inventorySection" data-panel="inventory" aria-labelledby="inventory-title" hidden>
@@ -530,20 +560,32 @@
           limits.</p>
         <div id="pathChanges"></div>
         <div class="node-detail" id="nodeDetail" hidden></div>
+        <div id="compareCapabilities"></div>
+        <div id="compareMcp"></div>
         <div id="comparePrivileges"></div>
         <h3 class="subhead">Other changes</h3>
         <div class="tablewrap"><table id="otherChanges">
           <thead><tr><th>Severity</th><th>Kind</th><th>Change</th><th>Evidence</th></tr></thead>
           <tbody></tbody>
         </table></div>
-        <h3 class="subhead" id="compareDepTitle">AI usage map · candidate</h3>
+        <h3 class="subhead" id="compareDepTitle">AI usage map · before and after</h3>
+        <p class="help" id="compareDepStatus"></p>
+        <div class="stage-toggle" role="group" aria-label="What the map shows" id="compareDepStages">
+          <span>Show:</span>
+          <button type="button" class="ghost" data-change-stage="both" aria-pressed="true">Both</button>
+          <button type="button" class="ghost" data-change-stage="changes" aria-pressed="false">Changes only</button>
+          <button type="button" class="ghost" data-change-stage="before" aria-pressed="false">Baseline</button>
+          <button type="button" class="ghost" data-change-stage="after" aria-pressed="false">Candidate</button>
+        </div>
         <div class="graphgrid dep-map">
           <div>
             <div id="compareDepGraph" class="graph-canvas dep-graph"></div>
+            <div class="legend" id="compareChangeLegend" aria-label="Change marks" hidden></div>
             <div class="legend" id="compareDepLegend" aria-label="Edge types" hidden></div>
           </div>
-          <div class="card detail dep-detail" id="compareDepDetail"></div>
+          <div class="card detail dep-detail" id="compareDepDetail" aria-live="polite"></div>
         </div>
+        <div id="compareDepChanges"></div>
       </div>
 
       <div class="compare-result" id="privResult" tabindex="-1" hidden>

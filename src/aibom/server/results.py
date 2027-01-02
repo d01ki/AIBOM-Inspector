@@ -23,6 +23,7 @@ import time
 from collections import OrderedDict
 from typing import Any
 
+from aibom.affected import UsageGraph
 from aibom.service import ScanResult
 
 
@@ -43,7 +44,9 @@ class ResultCache:
         self.ttl = ttl_seconds
         self._clock = clock
         self._lock = threading.Lock()
-        self._entries: OrderedDict[str, tuple[float, ScanResult]] = OrderedDict()
+        self._entries: OrderedDict[str, tuple[float, ScanResult, UsageGraph | None]] = (
+            OrderedDict()
+        )
 
     @classmethod
     def from_env(cls) -> ResultCache:
@@ -52,25 +55,33 @@ class ResultCache:
             ttl_seconds=_env_int("AIBOM_RESULT_TTL_SECONDS", 900),
         )
 
-    def put(self, result: ScanResult) -> str:
+    def put(self, result: ScanResult, usage: UsageGraph | None = None) -> str:
         token = secrets.token_urlsafe(16)
         with self._lock:
             self._expire()
-            self._entries[token] = (self._clock(), result)
+            self._entries[token] = (self._clock(), result, usage)
             while len(self._entries) > self.max_entries:
                 self._entries.popitem(last=False)
         return token
 
     def get(self, token: str) -> ScanResult | None:
+        entry = self._entry(token)
+        return entry[1] if entry else None
+
+    def usage(self, token: str) -> UsageGraph | None:
+        """What the search for users of a component reads; the checkout is gone by then."""
+        entry = self._entry(token)
+        return entry[2] if entry else None
+
+    def _entry(self, token: str) -> tuple[float, ScanResult, UsageGraph | None] | None:
         with self._lock:
             self._expire()
-            entry = self._entries.get(token)
-            return entry[1] if entry else None
+            return self._entries.get(token)
 
     def _expire(self) -> None:
         now = self._clock()
         while self._entries:
-            token, (stored, _) = next(iter(self._entries.items()))
+            token, (stored, *_) = next(iter(self._entries.items()))
             if now - stored < self.ttl:
                 break
             del self._entries[token]

@@ -9,6 +9,8 @@ import contextlib
 import json
 import os
 import sys
+from collections.abc import Callable, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -18,9 +20,23 @@ from rich.markup import escape
 from rich.table import Table
 
 from aibom import __version__
+from aibom.affected import (
+    DEFAULT_MAX_DEPTH,
+    DEFAULT_MAX_ITEMS,
+    MAX_DEPTH,
+    MAX_ITEMS,
+    AffectedReport,
+    PathStep,
+    StartPoint,
+    UnknownStart,
+    affected_by,
+    start_points,
+    usage_graph,
+)
 from aibom.agent_security.analyzer import analyze as analyze_agents
 from aibom.agent_security.drift import compare_reports as compare_privileges
-from aibom.agent_security.models import AgentSecurityReport
+from aibom.agent_security.manifest import DEFAULT_MANIFEST
+from aibom.agent_security.models import AgentSecurityReport, PrivilegeChange
 from aibom.agent_security.render import render_drift as render_privilege_drift
 from aibom.agent_security.render import render_report as render_agent_report
 from aibom.agent_security.safeio import InputError
@@ -32,6 +48,12 @@ from aibom.agent_security.scenario import (
     write_artifacts,
 )
 from aibom.cache import CacheLocationError, ScanCache
+from aibom.capability_drift import (
+    CapabilityChange,
+    CapabilityDriftReport,
+    compare_capabilities,
+)
+from aibom.change_graph import Revision
 from aibom.compliance.minimum_elements import (
     ElementOrigin,
     ElementStatus,
@@ -41,8 +63,10 @@ from aibom.compliance.minimum_elements import (
 )
 from aibom.config import ConfigError, ScanConfig, load_config
 from aibom.coverage import format_ratio
+from aibom.data_flows import DataFlowReport, data_flows
+from aibom.data_manifest import DEFAULT_DATA_MANIFEST, load_data_manifest
 from aibom.demo import crossfile_drift_demo_paths, impact_demo_path
-from aibom.drift import DriftReport, compare_scan_results
+from aibom.drift import DriftChange, DriftReport, compare_scan_results
 from aibom.export.cyclonedx import (
     DEFAULT_LIFECYCLE,
     LIFECYCLE_PHASES,
@@ -53,6 +77,15 @@ from aibom.export.cyclonedx import (
 from aibom.export.sarif import to_sarif_json
 from aibom.impact import ImpactPath, build_impact_paths
 from aibom.inventory import Inventory
+from aibom.mcp_manifest import (
+    DEFAULT_MCP_MANIFEST,
+    McpChange,
+    McpDriftReport,
+    McpManifest,
+    compare_mcp,
+    find_mcp_manifest,
+    load_mcp_manifest,
+)
 from aibom.models.analysis import (
     AnalysisCoverage,
     AnalysisFeature,
@@ -62,6 +95,7 @@ from aibom.models.analysis import (
 from aibom.models.entities import EntityType
 from aibom.models.findings import Finding, SecurityScore, Severity
 from aibom.policy import analysis_quality, production_view
+from aibom.pr_summary import DEFAULT_ROWS, MAX_ROWS, render_markdown, summarize
 from aibom.redaction import redact_secrets
 from aibom.report.html import render_html
 from aibom.risk.scoring import headline
@@ -512,11 +546,13 @@ def _coverage_cell(counts: CoverageCounts) -> str:
     return share + (f" [dim]({detail})[/dim]" if detail else "")
 
 
-def _report_incomplete(quality: AnalysisQuality, side: str = "") -> bool:
+def _report_incomplete(
+    quality: AnalysisQuality, side: str = "", messages: Console | None = None
+) -> bool:
     """Say why ``--fail-on-incomplete`` fails; True when it does."""
     if not quality.issues:
         return False
-    console.print(
+    (messages or console).print(
         f"[red]error:[/red] incomplete analysis{f' of the {side}' if side else ''}: "
         f"{quality.incomplete_files} source file(s) could not be analyzed: "
         f"{_incomplete_files(quality)}",
@@ -825,14 +861,18 @@ def _parse_severity(value: str | None) -> Severity | None:
         raise typer.Exit(code=2) from None
 
 
-def _write_or_exit(path: Path, content: str, label: str) -> None:
+def _write_or_exit(
+    path: Path, content: str, label: str, messages: Console | None = None
+) -> None:
     """Write an artifact, turning OS errors into a clean exit instead of a traceback."""
     try:
         path.write_text(content, encoding="utf-8")
     except OSError as exc:
-        console.print(f"[red]error:[/red] cannot write {label} to '{path}': {exc.strerror or exc}")
+        (messages or console).print(
+            f"[red]error:[/red] cannot write {label} to '{path}': {exc.strerror or exc}"
+        )
         raise typer.Exit(code=2) from None
-    console.print(f"[green]written[/green] {label} to [bold]{path}[/bold]")
+    (messages or console).print(f"[green]written[/green] {label} to [bold]{path}[/bold]")
 
 
 def _load_config_or_exit(target: Path) -> ScanConfig:
@@ -893,6 +933,24 @@ def diff_scans(
         bool,
         typer.Option("--quiet", "-q", help="Suppress the drift summary table."),
     ] = False,
+    capabilities: Annotated[
+        bool,
+        typer.Option(
+            "--capabilities",
+            help="Also compare what each agent's tools do (read, write, delete, execute, "
+            "network, export, delegate), on what, and whether a person is asked first. "
+            "Adds 'capabilities' to --output.",
+        ),
+    ] = False,
+    mcp_manifest: Annotated[
+        str | None,
+        typer.Option(
+            "--mcp-manifest",
+            help="Also compare the recorded MCP servers of both revisions: path of the "
+            "manifest relative to each of them (usually aibom-mcp.json). Adds 'mcp' to "
+            "--output. No server is contacted. For two files, use `aibom mcp-diff`.",
+        ),
+    ] = None,
     agent_privileges: Annotated[
         bool,
         typer.Option(
@@ -905,7 +963,8 @@ def diff_scans(
         str,
         typer.Option(
             "--identity-manifest",
-            help="Manifest path relative to each revision (used with --agent-privileges).",
+            help="Manifest path relative to each revision (used with --agent-privileges "
+            "and --capabilities).",
         ),
     ] = "aibom-identity.yaml",
     agent_registry: Annotated[
@@ -939,41 +998,67 @@ def diff_scans(
         raise typer.Exit(code=2)
 
     threshold = _parse_severity(fail_on)
+    # Before the scans: a mistake in the manifest should not cost their time.
+    mcp_report = None
+    if mcp_manifest is not None:
+        mcp_report = _compare_manifests(
+            lambda root: find_mcp_manifest(root, mcp_manifest), baseline, candidate
+        )
     cache = _open_cache(cache_dir, [baseline, candidate])
     baseline_result = run_scan(baseline, min_confidence=min_confidence, cache=cache)
     candidate_result = run_scan(candidate, min_confidence=min_confidence, cache=cache)
     _close_cache(cache)
     report = compare_scan_results(baseline_result, candidate_result)
     privilege_report = None
-    if agent_privileges:
-        manifest = Path(identity_manifest)
+    capability_report = None
+    if agent_privileges or capabilities:
+        # Policies are optional for --capabilities, unless a manifest was named.
+        manifest = (
+            Path(identity_manifest)
+            if agent_privileges or identity_manifest != DEFAULT_MANIFEST
+            else None
+        )
         before = _agent_security_or_exit(
             baseline, baseline_result.inventory, manifest, agent_registry
         )
         after = _agent_security_or_exit(
             candidate, candidate_result.inventory, manifest, agent_registry
         )
-        privilege_report = compare_privileges(
-            before,
-            after,
-            bom_identical=report.bom.identical if report.bom else None,
-            bom_differences=(
-                [*report.bom.added, *report.bom.removed, *report.bom.changed]
-                if report.bom
-                else []
-            ),
-            retest_command=f"aibom diff {baseline} {candidate} --agent-privileges",
-        )
+        if capabilities:
+            capability_report = compare_capabilities(
+                baseline_result.inventory, candidate_result.inventory, before, after
+            )
+        if agent_privileges:
+            privilege_report = compare_privileges(
+                before,
+                after,
+                bom_identical=report.bom.identical if report.bom else None,
+                bom_differences=(
+                    [*report.bom.added, *report.bom.removed, *report.bom.changed]
+                    if report.bom
+                    else []
+                ),
+                retest_command=f"aibom diff {baseline} {candidate} --agent-privileges",
+            )
 
     if not quiet:
         _render_drift(report)
+        if capability_report is not None:
+            _render_capabilities(capability_report)
+        if mcp_report is not None:
+            _render_mcp(mcp_report)
         if privilege_report is not None:
             render_privilege_drift(console, privilege_report)
     if output is not None:
         payload = report.model_dump_json(indent=2)
-        if privilege_report is not None:
+        if privilege_report or capability_report or mcp_report:
             merged = json.loads(payload)
-            merged["agent_privileges"] = privilege_report.model_dump(mode="json")
+            if mcp_report is not None:
+                merged["mcp"] = mcp_report.model_dump(mode="json")
+            if capability_report is not None:
+                merged["capabilities"] = capability_report.model_dump(mode="json")
+            if privilege_report is not None:
+                merged["agent_privileges"] = privilege_report.model_dump(mode="json")
             payload = json.dumps(merged, indent=2, ensure_ascii=False)
         _write_or_exit(output, payload, "AIBOM drift report")
     if agent_sarif is not None:
@@ -986,22 +1071,378 @@ def diff_scans(
     if fail_on_incomplete:
         incomplete = _report_incomplete(analysis_quality(baseline_result.inventory), "baseline")
         incomplete |= _report_incomplete(analysis_quality(candidate_result.inventory), "candidate")
-    # An `unknown` path change is shown but never gates: it is not a proof.
-    if threshold is not None and any(
-        change.gates and change.severity.rank >= threshold.rank for change in report.changes
-    ):
+    # An `unknown` path change or a `review_required` is shown but never gates: it is no proof.
+    if _gates(report.changes, threshold):
         raise typer.Exit(code=1)
-    # Only supported privilege additions gate; review_required never does.
-    if (
-        threshold is not None
-        and privilege_report is not None
-        and any(
-            change.gates and Severity(change.severity).rank >= threshold.rank
-            for change in privilege_report.changes
-        )
-    ):
+    if privilege_report is not None and _gates(privilege_report.changes, threshold):
+        raise typer.Exit(code=1)
+    if capability_report is not None and _gates(capability_report.changes, threshold):
+        raise typer.Exit(code=1)
+    if mcp_report is not None and _mcp_gate(mcp_report, threshold):
         raise typer.Exit(code=1)
     if incomplete:
+        raise typer.Exit(code=1)
+
+
+def _compare_manifests(
+    load: Callable[[Path], McpManifest | None], baseline: Path, candidate: Path
+) -> McpDriftReport:
+    try:
+        before, after = load(baseline), load(candidate)
+        if before is None and after is None:
+            raise InputError("MCP manifest not found in either revision")
+    except (InputError, FileNotFoundError) as exc:
+        console.print(f"[red]error:[/red] {escape(str(exc))}")
+        raise typer.Exit(code=2) from None
+    return compare_mcp(before, after)
+
+
+def _mcp_gate(report: McpDriftReport, threshold: Severity | None) -> bool:
+    return _gates(report.changes, threshold)
+
+
+def _gates(
+    changes: Sequence[DriftChange | CapabilityChange | McpChange | PrivilegeChange],
+    threshold: Severity | None,
+) -> bool:
+    """Whether a change that is certain enough to fail a build is at or above the threshold."""
+    return threshold is not None and any(
+        change.gates and Severity(change.severity).rank >= threshold.rank for change in changes
+    )
+
+
+@app.command("pr-summary")
+def pr_summary(
+    baseline: Annotated[Path, typer.Argument(help="Directory of the target branch.")],
+    candidate: Annotated[Path, typer.Argument(help="Directory of the pull request.")],
+    markdown: Annotated[
+        Path | None,
+        typer.Option("--markdown", "-m", help="Write the Markdown here, not to stdout."),
+    ] = None,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write the full result as JSON.")
+    ] = None,
+    max_changes: Annotated[
+        int,
+        typer.Option(min=1, max=MAX_ROWS, help="Changes to list in the Markdown."),
+    ] = DEFAULT_ROWS,
+    mcp_manifest: Annotated[
+        str, typer.Option("--mcp-manifest", help="MCP manifest, relative to each revision.")
+    ] = DEFAULT_MCP_MANIFEST,
+    fail_on: Annotated[
+        str | None,
+        typer.Option(
+            "--fail-on",
+            help="Exit 1 for a change at or above this severity (info|low|medium|high|critical), "
+            "by the same rules as `aibom diff`. The summary is written first.",
+        ),
+    ] = None,
+    fail_on_incomplete: Annotated[
+        bool,
+        typer.Option(
+            "--fail-on-incomplete",
+            help="Exit 1 if a source file of either revision, or a whole comparison, could "
+            "not be analyzed. The summary is written first.",
+        ),
+    ] = False,
+) -> None:
+    """Summarize for a pull request what changed for its AI parts, as Markdown.
+
+    Components, paths, agent capabilities, recorded MCP servers and analysis
+    coverage in one comment-sized text; --output has all of it. Nothing is
+    posted anywhere: docs/pr-summary.md shows how a workflow can do that.
+    """
+    messages = Console(stderr=True)
+    for label, path in (("baseline", baseline), ("candidate", candidate)):
+        if not path.exists():
+            messages.print(f"[red]error:[/red] no such {label}: {escape(str(path))}")
+            raise typer.Exit(code=2)
+    threshold = _parse_severity(fail_on)
+    # A file that the pull request breaks is a result to show, not a reason to stop.
+    mcp: McpDriftReport | str | None
+    try:
+        old, new = (find_mcp_manifest(root, mcp_manifest) for root in (baseline, candidate))
+        mcp = compare_mcp(old, new) if old or new else None
+    except (InputError, FileNotFoundError) as exc:
+        mcp = str(exc)
+    if mcp is None and mcp_manifest != DEFAULT_MCP_MANIFEST:
+        messages.print(f"[red]error:[/red] MCP manifest not found: {escape(mcp_manifest)}")
+        raise typer.Exit(code=2)
+    before, after = run_scan(baseline), run_scan(candidate)
+    drift = compare_scan_results(before, after)
+    capabilities: CapabilityDriftReport | str
+    try:
+        profiles = [
+            analyze_agents(path, scan.inventory, display_target=path.name)
+            for path, scan in ((baseline, before), (candidate, after))
+        ]
+        capabilities = compare_capabilities(before.inventory, after.inventory, *profiles)
+    except (InputError, FileNotFoundError) as exc:
+        capabilities = str(exc)
+    summary = summarize(before, after, drift, capabilities, mcp)
+    text = render_markdown(summary, max_rows=max_changes)
+    if markdown is None:
+        typer.echo(text, nl=False)
+    else:
+        _write_or_exit(markdown, text, "Summary", messages)
+    if output is not None:
+        _write_or_exit(output, summary.model_dump_json(indent=2), "Result", messages)
+    failing = False
+    if fail_on_incomplete:
+        for side, scan in (("baseline", before), ("candidate", after)):
+            failing |= _report_incomplete(analysis_quality(scan.inventory), side, messages)
+        for reason in summary.failed:
+            messages.print(f"[red]error:[/red] {escape(reason)}", soft_wrap=True)
+            failing = True
+    changes: list[DriftChange | CapabilityChange | McpChange] = [*drift.changes]
+    for report in (capabilities, mcp):
+        changes += [] if report is None or isinstance(report, str) else report.changes
+    if failing or _gates(changes, threshold):
+        raise typer.Exit(code=1)
+
+
+@app.command("affected")
+def affected(
+    target: Annotated[Path, typer.Argument(help="Repository or source directory.")],
+    start: Annotated[
+        str | None,
+        typer.Option(
+            "--from",
+            help="Where to start: model:NAME, mcp:NAME, sdk:NAME or dataset:NAME, for a model "
+            "or SDK also with @VERSION. Without it, the possible starts are listed.",
+        ),
+    ] = None,
+    max_depth: Annotated[
+        int, typer.Option(min=1, max=MAX_DEPTH, help="Steps to follow from the start.")
+    ] = DEFAULT_MAX_DEPTH,
+    max_items: Annotated[
+        int, typer.Option(min=1, max=MAX_ITEMS, help="Items to list.")
+    ] = DEFAULT_MAX_ITEMS,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write the result as JSON.")
+    ] = None,
+) -> None:
+    """Show what uses a model, an MCP server, an SDK or a dataset.
+
+    Follows the relations the code proves backwards, to agents, prompts, tools and
+    files, with the evidence of every step. Offline; nothing is executed.
+    """
+    if not target.exists():
+        console.print(f"[red]error:[/red] no such file or directory: {escape(str(target))}")
+        raise typer.Exit(code=2)
+    scan = run_scan(target)
+    agents: AgentSecurityReport | str
+    mcp: McpManifest | str | None
+    try:
+        agents = analyze_agents(target, scan.inventory, display_target=target.name)
+    except (InputError, FileNotFoundError) as exc:
+        agents = str(exc)
+    try:
+        mcp = find_mcp_manifest(target, DEFAULT_MCP_MANIFEST)
+    except (InputError, FileNotFoundError) as exc:
+        mcp = str(exc)
+    graph = usage_graph(Revision(scan=scan, agents=agents, mcp=mcp), target)
+    if start is None:
+        _render_starts(start_points(graph))
+        if output is not None:
+            starts = [point.model_dump(mode="json") for point in start_points(graph)]
+            _write_or_exit(output, json.dumps({"starts": starts}, indent=2), "Starts")
+        return
+    try:
+        report = affected_by(graph, start, max_depth=max_depth, max_items=max_items)
+    except UnknownStart as exc:
+        console.print(f"[red]error:[/red] {escape(str(exc))}", soft_wrap=True)
+        for line in graph.incomplete:
+            console.print(f"  [dim]Not read: {escape(line)}[/dim]", soft_wrap=True)
+        raise typer.Exit(code=2) from None
+    _render_affected(report)
+    if output is not None:
+        _write_or_exit(output, report.model_dump_json(indent=2), "Result")
+
+
+def _render_starts(starts: list[StartPoint]) -> None:
+    if not starts:
+        console.print("No model, MCP server, SDK or dataset was found.")
+        return
+    console.print("Start with [bold]--from[/bold] and one of:")
+    for point in starts:
+        versions = f"  (versions: {', '.join(point.versions)})" if point.versions else ""
+        console.print(f"  {escape(point.ref + versions)}", soft_wrap=True, highlight=False)
+
+
+def _render_affected(report: AffectedReport) -> None:
+    counts = report.counts
+    kinds = ", ".join(f"{number} {kind}" for kind, number in report.by_type.items())
+    console.print(
+        f"[bold]{escape(report.start)}[/bold] is used by {counts['total']}: "
+        f"{counts['direct']} directly, {counts['indirect']} indirectly"
+        + (f" ({escape(kinds)})" if kinds else ""),
+        soft_wrap=True,
+    )
+    for item in report.items:
+        word = ("direct" if item.direct else "indirect") + ("" if item.certain else ", possible")
+        console.print(
+            f"  {word}: [bold]{escape(item.label)}[/bold] ({item.type})", soft_wrap=True
+        )
+        for step in item.path:
+            console.print(f"    [dim]{escape(_step_line(step))}[/dim]", soft_wrap=True)
+    for cut in report.truncated:
+        what = f"{cut.value} steps" if cut.limit == "depth" else f"{cut.value} items"
+        console.print(
+            f"[yellow]Stopped at the limit of {what}; at least {cut.left} more not listed.[/yellow]"
+            f" Raise --max-{cut.limit}.", soft_wrap=True,
+        )
+    for gap in report.not_known:
+        console.print(f"  [dim]Not known: {escape(f'{gap.label}: {gap.reason}')}[/dim]",
+                      soft_wrap=True)
+    for line in report.incomplete:
+        console.print(f"  [dim]Not read: {escape(line)}[/dim]", soft_wrap=True)
+    if not report.items:
+        console.print("No use was found in the code." if report.complete else
+                      "No use was found, but the search was not complete.")
+
+
+def _step_line(step: PathStep) -> str:
+    places = ", ".join(item.ref() for item in step.evidence[:3])
+    more = step.evidence_total - 3
+    # A provider's service and its package often have the same name.
+    user, used = (
+        f"{label} ({kind})" if kind in {"package", "service"} else label
+        for label, kind in ((step.user, step.user_type), (step.used, step.used_type))
+    )
+    return (
+        f"{user} {step.relation.replace('_', ' ')} {used}"
+        f"  {places}{f' and {more} more' if more > 0 else ''}"
+        + (f"  [assumed: {step.assumption}]" if step.assumption else "")
+    )
+
+
+@app.command("data-flows")
+def data_flows_command(
+    target: Annotated[Path, typer.Argument(help="Repository or source directory.")],
+    manifest: Annotated[
+        str, typer.Option("--manifest", help="Data manifest, relative to the target.")
+    ] = DEFAULT_DATA_MANIFEST,
+    as_of: Annotated[
+        datetime | None,
+        typer.Option(formats=["%Y-%m-%d"], help="Judge approvals for this day (default: today)."),
+    ] = None,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write the result as JSON.")
+    ] = None,
+) -> None:
+    """Show where classified data can be sent, and which controls are confirmed.
+
+    The classification, approvals and records come from `aibom-data.yaml`
+    (docs/data-manifest.md). Without it, only the destinations are listed.
+    Offline; nothing is executed or contacted.
+    """
+    if not target.exists():
+        console.print(f"[red]error:[/red] no such file or directory: {escape(str(target))}")
+        raise typer.Exit(code=2)
+    root = target if target.is_dir() else target.parent
+    try:
+        stated = load_data_manifest(root, manifest)
+        if stated is None and manifest != DEFAULT_DATA_MANIFEST:
+            raise InputError(f"data manifest not found: {manifest}")
+    except (InputError, FileNotFoundError) as exc:
+        console.print(f"[red]error:[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=2) from None
+    scan = run_scan(target)
+    agents: AgentSecurityReport | str
+    try:
+        agents = analyze_agents(target, scan.inventory, display_target=target.name)
+    except (InputError, FileNotFoundError) as exc:
+        agents = str(exc)
+    report = data_flows(
+        scan, agents, stated, target, as_of=as_of.date() if as_of else None, display=manifest
+    )
+    _render_data_flows(report)
+    if output is not None:
+        _write_or_exit(output, report.model_dump_json(indent=2), "Data flows")
+
+
+_SENDING = {
+    "possible": "can be sent",
+    "assumed": "can be sent, if the stated assumptions hold",
+    "denied_by_policy": "denied by the supplied policy",
+    "not_found": "no path in the code",
+}
+
+
+def _render_data_flows(report: DataFlowReport) -> None:
+    def line(text: str, indent: int = 4) -> None:
+        console.print(f"{' ' * indent}[dim]{escape(text)}[/dim]", soft_wrap=True)
+
+    console.print(f"Data flows: [bold]{report.status.replace('_', ' ')}[/bold]")
+    for flow in report.flows:
+        console.print(
+            f"  [bold]{escape(flow.data)}[/bold] ({flow.classification}) -> "
+            f"[bold]{escape(flow.destination)}[/bold] by {escape(flow.agent or 'unknown')}",
+            soft_wrap=True,
+        )
+        seen = flow.observed
+        console.print(
+            f"    {_SENDING[flow.sending]}; "
+            + ("seen in a record" if seen.state == "recorded" else "no record supplied")
+            + (f", last {seen.last_seen}" if seen.last_seen else "")
+            + (f" ({seen.note})" if seen.note else "")
+        )
+        for step in flow.steps:
+            refs = ", ".join(dict.fromkeys(item.ref() for item in step.evidence[:3]))
+            line(f"{step.text}  {refs}"
+                 + (f"  [assumed: {step.assumption}]" if step.assumption else ""))
+        for control in flow.controls:
+            if control.required or control.state != "not_confirmed":
+                refs = ", ".join(dict.fromkeys(item.ref() for item in control.evidence[:3]))
+                line(f"{control.kind}: {control.state.replace('_', ' ')}"
+                     f"{'' if control.required else ' (not required)'}: {control.reason}  {refs}")
+    if not report.flows:
+        for place in report.destinations:
+            console.print(f"  {escape(place.id)} ({place.kind.replace('_', ' ')}): "
+                          f"{escape(', '.join(place.agents))}", soft_wrap=True)
+    if report.status == "not_classified":
+        line(f"No {DEFAULT_DATA_MANIFEST}: it is not known which data is sensitive.", 2)
+    if report.flows_left_out:
+        line(f"{report.flows_left_out} more flows are left out.", 2)
+    for point in report.not_known:
+        line(f"Not known: {point.subject}: {point.reason}", 2)
+    for text in report.incomplete:
+        line(f"Not read: {text}", 2)
+
+
+@app.command("mcp-diff")
+def mcp_diff(
+    baseline: Annotated[Path, typer.Argument(help="MCP manifest (JSON) from before.")],
+    candidate: Annotated[Path, typer.Argument(help="MCP manifest (JSON) from after.")],
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write the comparison as JSON.")
+    ] = None,
+    fail_on: Annotated[
+        str | None,
+        typer.Option(
+            "--fail-on",
+            help="Exit non-zero if a confirmed change is at or above this severity. "
+            "'review required' never fails.",
+        ),
+    ] = None,
+    quiet: Annotated[bool, typer.Option("--quiet", "-q", help="Print nothing.")] = False,
+) -> None:
+    """Compare two records of MCP servers: tools, descriptions, schemas, permissions.
+
+    The manifests hold what `tools/list` answered (format: docs/mcp-manifest.md).
+    No server is contacted and no tool is called. A list that could not be
+    retrieved is reported as such, never as removed tools.
+    """
+    threshold = _parse_severity(fail_on)
+    report = _compare_manifests(
+        lambda path: load_mcp_manifest(path, path.name), baseline, candidate
+    )
+    if not quiet:
+        _render_mcp(report)
+    if output is not None:
+        _write_or_exit(output, report.model_dump_json(indent=2), "MCP comparison")
+    if _mcp_gate(report, threshold):
         raise typer.Exit(code=1)
 
 
@@ -1271,6 +1712,55 @@ def _render_minimum_elements(report: MinimumElementsReport, *, detailed: bool = 
         f"[dim]{report.components} component(s), {report.transitive_components} transitive · "
         f"{report.document_format}[/dim]"
     )
+
+
+_CAPABILITY_STATUS = {
+    "changed": "[yellow]Agent capabilities changed[/yellow]",
+    "review_required": "[yellow]Agent capabilities need a review[/yellow]",
+    "no_change": "[green]Agent capabilities unchanged[/green]",
+    "no_change_found": "[yellow]No capability change found in what could be read[/yellow]",
+}
+
+
+def _render_capabilities(report: CapabilityDriftReport) -> None:
+    console.print(f"\n{_CAPABILITY_STATUS[report.status]}")
+    _render_changes([(change.agent, change) for change in report.changes], report.incomplete)
+
+
+_MCP_STATUS = {
+    "changed": "[yellow]MCP servers changed[/yellow]",
+    "review_required": "[yellow]MCP servers need a review[/yellow]",
+    "no_change": "[green]MCP servers unchanged[/green]",
+    "no_change_found": "[yellow]No MCP change found in what was retrieved[/yellow]",
+}
+
+
+def _render_mcp(report: McpDriftReport) -> None:
+    console.print(f"\n{_MCP_STATUS[report.status]}")
+    _render_changes([(change.server, change) for change in report.changes], report.incomplete)
+
+
+def _render_changes(
+    changes: Sequence[tuple[str | None, CapabilityChange | McpChange]], incomplete: list[str]
+) -> None:
+    for owner, change in changes:
+        name = change.kind.replace("_", " ")
+        where = " / ".join(filter(None, [owner, change.tool]))
+        console.print(
+            f"  {change.severity.upper()} [bold]{name}[/bold] {escape(where)}", soft_wrap=True
+        )
+        console.print(f"    {escape(change.description)}", soft_wrap=True)
+        if change.before or change.after:
+            before, after = (", ".join(side) or "none" for side in (change.before, change.after))
+            console.print(f"    [dim]{escape(f'{before} -> {after}')}[/dim]", soft_wrap=True)
+        for line in change.details if isinstance(change, McpChange) else []:
+            console.print(f"    [dim]{escape(line)}[/dim]", soft_wrap=True)
+        cited = change.after_evidence or change.before_evidence
+        if cited:
+            refs = ", ".join(dict.fromkeys(item.ref() for item in cited))
+            console.print(f"    [dim]{escape(refs)}[/dim]", soft_wrap=True)
+    for item in incomplete:
+        console.print(f"  [dim]Not read in the candidate: {escape(item)}[/dim]", soft_wrap=True)
 
 
 def _render_drift(report: DriftReport) -> None:

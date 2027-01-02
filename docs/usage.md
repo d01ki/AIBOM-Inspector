@@ -239,6 +239,10 @@ aibom diff examples/trust-boundary-drift/baseline \
 aibom demo --scenario agent-privilege-drift --output-dir out/
 aibom demo --scenario mcp-tool-exposure    # same AI-BOM, MCP tool_filter removed
 aibom diff examples/agent-privilege-drift/baseline   examples/agent-privilege-drift/candidate --agent-privileges --fail-on high
+
+# what each agent's tools do, on what, and whether a person is asked first
+aibom diff examples/capability-drift/baseline examples/capability-drift/candidate --capabilities --fail-on high
+
 aibom scan ./app --identity-manifest aibom-identity.yaml -o inv.json  # adds "agent_security"
 
 aibom scan --help   # everything else: confidence filter, detector/rule control, HF cache
@@ -402,6 +406,134 @@ file that was analyzed is `unknown`, not incomplete, and never fails this gate.
 Test, example and docs files, `*.min.js`, `*.d.ts` and ignored directories are
 not counted.
 
+### What an agent can do, before and after
+
+`aibom diff --capabilities` compares the operations behind each agent's tools, also
+when models, packages and tool names stay the same:
+
+```bash
+aibom diff examples/capability-drift/baseline examples/capability-drift/candidate --capabilities
+```
+
+```text
+Agent capabilities changed
+  HIGH access changed support (app/agent.py) / update_report
+    'update_report' went from READ to WRITE.
+    READ s3:GetObject on at most arn:aws:s3:::demo-reports/team/* -> WRITE s3:PutObject on at most arn:aws:s3:::demo-reports/*
+    app/agent.py:12
+  HIGH approval weakened support (app/agent.py) / update_report
+    A person was asked before 'update_report' ran; now this is not required.
+    required -> not_required
+    app/agent.py:9
+```
+
+An operation is `READ`, `WRITE`, `DELETE`, `EXECUTE`, `NETWORK`, `EXPORT` (a message to
+a recipient) or `DELEGATE` (another agent), or `UNCLASSIFIED` when its name does not
+say. "At most" means that a part of the target is decided at run time.
+
+| Change | Meaning | Can fail `--fail-on` |
+|---|---|---|
+| `access_changed` | the kinds of operation of a tool, such as read to write | yes, unless it only lost some |
+| `capability_added`, `capability_removed` | a tool or one of its operations | added only |
+| `scope_widened`, `scope_narrowed`, `scope_changed` | what an operation acts on | widened, changed |
+| `approval_weakened`, `approval_strengthened` | whether a person is asked: always, decided at run time, never | weakened |
+| `permission_changed`, `grant_*` | what the policies of `aibom-identity.yaml` allow, for the same code | when they allow more |
+| `operation_changed`, `tool_added`, `tool_removed` | other calls with the same effect; a tool without a recognized operation | no |
+| `review_required` | one side could not be read; `reason` says what | no |
+
+The order of tools and agents, line numbers and a moved file are no change. If a tool
+disappears while a part of the candidate could not be read, that is
+`review_required` and not a removal; the same holds for an addition when the baseline
+was not fully read. Use `--fail-on-incomplete` to fail on files that were not analyzed.
+
+`-o` adds `capabilities`: `status`, `changes`, `incomplete` and every agent of both
+sides. `status` is `no_change` only if everything was read, otherwise `no_change_found`.
+For each cloud operation, `permission` keeps four answers apart:
+
+| Field | Source |
+|---|---|
+| `declared` | the grants written in the supplied policies |
+| `possible` | the bounded evaluation of those policies |
+| `effective` | always `not_checked`: no cloud account is asked |
+| `observed` | always `not_checked`: no execution log is read |
+
+The policies are optional; without them the first two say so. The Compare view shows
+the same table under "What agents can do".
+
+### MCP servers that change without the code
+
+`aibom mcp-diff before.json after.json` and `aibom diff --mcp-manifest aibom-mcp.json`
+compare recorded MCP servers: tools, descriptions, schemas and permissions. The format,
+and how a server that did not answer is recorded: [MCP manifest](mcp-manifest.md).
+
+### One summary for a pull request
+
+`aibom pr-summary base/ head/` puts components, paths, capabilities, MCP servers and
+analysis coverage into one Markdown text, with the full result as JSON (`-o`). It posts
+nothing; how a workflow can show it: [pull request summary](pr-summary.md).
+
+### One map for both revisions
+
+The Compare view draws both revisions in one map, and `POST /api/diff` returns it as
+`change_graph`. Select an agent to go to its model, tools and identity, and from there to
+the file and line in each revision; on GitHub and similar hosts these are links to that
+commit. The buttons show both revisions, the changes only, or one revision.
+
+| Mark | `change` | Meaning |
+|---|---|---|
+| `+` | `added` | only the candidate has it, and the baseline was read |
+| `−` | `removed` | only the baseline has it, and the candidate was read |
+| `Δ` | `changed` | both have it, with the differences under `changes` |
+| `?` | `unconfirmed` | one side could not be read; `reason` says what |
+
+The same changes are listed as a table below the map. Each node and relation has
+`before` and `after` with up to 20 places of evidence and their total number. An identity
+comes from `aibom-identity.yaml` and recorded MCP tools from `aibom-mcp.json`; without
+these files the map says that they are not known. The bundled
+`examples/change-graph` has a changed model, tool, identity and MCP tool, and two agents
+that hand over to each other.
+
+### What uses a model, an MCP server, an SDK or a dataset
+
+`aibom affected` reads the map backwards: which agents, prompts, tools and files depend on
+a component, directly or through something else. Without `--from` it lists the starts.
+
+```bash
+aibom affected examples/change-graph/baseline
+aibom affected examples/change-graph/baseline --from model:gpt-4.1-mini -o affected.json
+aibom affected . --from sdk:transformers@4.40.0
+aibom affected . --from model:acme/small@main --max-depth 3
+```
+
+The second command finds the agent `billing`, which uses the model, and the agent
+`support`, which hands over to it. Every item is listed once, with one path back to the
+start and the file and line of each step; a proven path is preferred to a shorter assumed
+one.
+
+- **`direct`** is one step from the start; `counts` and `by_type` count each item once.
+- **`certain: false`** ("possible") means a step rests on an `assumption`, which is stated:
+  a call that names no version, a branch that may point to the commit, two things that are
+  only in one file, or a training dataset that only the publisher of a model names
+  (known only if the web app looked the models up online; this command stays offline).
+- **`truncated`** says which limit ended the search (`--max-depth`, default 10;
+  `--max-items`, default 200) and how many users were seen and not listed.
+- **`not_known`** lists agents and calls that could use the start, but whose model, tools
+  or handoffs cannot be read from the code; **`incomplete`** lists files not analyzed.
+- `complete` is true only if all three are empty. Only then does an empty result mean that
+  no use is in the code.
+
+The exit code is 0 for an answer, also an empty or limited one, and 2 for a start that is
+not in the scan. In the web app it is "What uses it?" below the AI usage map; the API is
+`GET /api/results/{result_id}/affected?start=model:gpt-4o&max_depth=10&max_items=200`, and
+a scan lists its starts in `usage_starts`.
+
+### Where classified data can go
+
+`aibom data-flows .` joins the agents with `aibom-data.yaml`, which states what data is
+sensitive, where it may go, and what controls that. It keeps apart what *can* be sent and
+what a record shows *was* sent, and controls that are missing from controls that nobody
+confirmed. Format and meaning of each state: [data manifest](data-manifest.md).
+
 ### Scanning again after a change
 
 With `--cache-dir`, a scan keeps what it found and analyzes only what changed the
@@ -427,7 +559,7 @@ A file is analyzed again when any of these changed:
 
 Manifests, lockfiles, risk rules, `--min-confidence` and `--ignore-rule` are never
 taken from the cache. Agent identity analysis (`--identity-manifest`,
-`--agent-privileges`) does not use it.
+`--agent-privileges`, `--capabilities`) does not use it.
 
 Without the option nothing is stored. The directory must be outside of what is
 scanned (exit code 2 otherwise), because whoever can write to it can hide a

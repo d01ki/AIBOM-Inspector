@@ -1,0 +1,49 @@
+# Example only: the names, hosts and documents are fictitious.
+schema_version: 1
+
+data:
+  - id: orders
+    classification: confidential
+    resources: ["arn:aws:s3:::demo-orders/*"]
+
+destinations:
+  - id: openai
+    provider: openai
+    approved_for: [public, internal, confidential]
+    approval_evidence: docs/approval-openai.md
+    approval_expires: 2099-12-31
+  - id: crm
+    mcp_server: crm
+    external: false
+    approved_for: [internal]
+    approval_evidence: docs/approval-openai.md
+  - id: notes
+    host: hooks.example.com
+    external: true
+  - id: old-export
+    host: export.example.com
+    external: true
+    approved_for: []
+
+required_controls:
+  - classification: confidential
+    controls: [redaction]
+
+controls:
+  - kind: redaction
+    destination: openai
+    state: absent
+  - kind: redaction
+    destination: crm
+    state: in_place
+    evidence: docs/redaction.md
+
+observations:
+  - data: orders
+    destination: openai
+    evidence: records/egress.json
+    last_seen: 2026-12-01
+  - data: orders
+    destination: old-export
+    evidence: records/egress.json
+    last_seen: 2026-11-15

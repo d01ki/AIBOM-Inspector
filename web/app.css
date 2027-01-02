@@ -103,7 +103,7 @@ h1, h2, h3, h4 { line-height: 1.25; letter-spacing: -.01em; }
 
 /* -- forms ---------------------------------------------------------------- */
 label { display: block; margin-bottom: 6px; font-size: 14px; font-weight: 650; }
-input[type=text], input[type=url], input[type=search], select {
+input[type=text], input[type=url], input[type=search], input[type=number], select {
   width: 100%; min-height: 44px; padding: 9px 12px; font: inherit; font-size: 15px;
   background: var(--surface); color: var(--fg); border: 1px solid var(--border);
   border-radius: 8px; }
@@ -293,6 +293,18 @@ a.src:hover code { text-decoration: underline; }
 .graph-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .graph-tools .graph-search { flex: 1 1 180px; width: auto; min-height: 32px; padding: 4px 10px;
   font-size: 14px; }
+.affected { margin-top: 24px; }
+.affected h3 { margin: 0 0 4px; font-size: 18px; }
+.affected-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; margin: 12px 0; }
+.affected-form label { display: grid; gap: 4px; min-width: 0; max-width: 100%; margin: 0; }
+.affected-form select { max-width: min(360px, 100%); }
+.affected-form input[type=number] { width: 110px; }
+#affectedStatus { margin: 8px 0; }
+.affected-notes { list-style: none; margin-top: 12px; }
+.data-controls { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+#dataDestinations h3 { margin: 20px 0 8px; font-size: 18px; }
+#dataSection td { overflow-wrap: anywhere; }
+.affected-path { margin: 0; padding-left: 20px; overflow-wrap: anywhere; }
 .graph-canvas { overflow: auto; max-height: 70vh; background: var(--surface);
   border: 1px solid var(--border); border-radius: 10px; }
 .graph-canvas svg { display: block; height: auto; }
@@ -303,7 +315,22 @@ a.src:hover code { text-decoration: underline; }
 .node:focus { outline: none; }
 .node:focus circle, .node.is-selected circle { stroke: var(--accent); stroke-width: 4; }
 .node.is-hit circle { stroke: var(--med); stroke-width: 4; }
-.edge { stroke-opacity: .55; stroke-width: 1.4; }
+.edge { stroke-opacity: .55; stroke-width: 1.4; fill: none; }
+/* What changed between two revisions: a mark and a line style, never color alone. */
+.change-mark { font: 700 13px var(--mono); text-anchor: middle; dominant-baseline: central;
+  pointer-events: none; }
+.node .change-mark { fill: #fff; stroke: none; }
+.edge-mark { fill: var(--fg); stroke: var(--surface); stroke-width: 4; paint-order: stroke; }
+.edge.c-added, .edge.c-changed { stroke-width: 2.8; }
+.edge.c-removed { stroke-width: 1.4; }
+.node.c-added circle, .node.c-changed circle { stroke: var(--fg); stroke-width: 2.5; }
+.node.c-removed circle { stroke: var(--fg); stroke-width: 2; stroke-dasharray: 4 3; }
+.node.c-removed text:not(.change-mark) { text-decoration: line-through; }
+.node.c-unconfirmed circle { stroke: var(--fg); stroke-width: 2; stroke-dasharray: 1.5 3; }
+#compareDepDetail { max-height: 70vh; overflow: auto; }
+.change-word { display: inline-block; padding: 1px 7px; border: 1px solid var(--border);
+  border-radius: 6px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.detail .dt-links .link { text-align: left; overflow-wrap: anywhere; }
 .empty-graph { padding: 28px 18px; color: var(--muted); font-size: 15px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; color: var(--muted);
   font-size: 14px; }
