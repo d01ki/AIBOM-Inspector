@@ -108,6 +108,33 @@ aibom store worker --org acme --timeout 600 --memory 2048
 
 Workers need Linux.
 
+## See what became of it
+
+```bash
+aibom store dashboard --org acme          # http://127.0.0.1:8765, needs "aibom[db,server]"
+aibom store findings --org acme --project shop -e prod
+aibom store assets --org acme --search gpt
+aibom store describe-asset asset:model:78cc... --org acme --project shop --owner "ML platform" --criticality high
+```
+
+The dashboard shows projects, assets and findings, and leads from each to the file and line.
+It has no login: it shows what the database login in `AIBOM_DATABASE_URL` may see. So it
+only listens on this computer, and it only reads. Other users of the same computer can open
+it while it runs. Do not forward the port.
+
+| State of a finding | Meaning |
+|---|---|
+| `open` | the latest scan shows it; "came back" if an earlier one had confirmed it as gone |
+| `resolved` | gone, and the scan that shows that would have found it |
+| `unconfirmed` | gone, but that scan could not tell: see the reason |
+
+Reasons: files could not be analyzed, the result has no findings, the rule was ignored,
+vulnerabilities were not looked up, the model's page was not read (`--resolve`), or the
+settings left more out than before. To confirm a fix, scan again in the same way.
+
+"Not collected" and "findings not recorded" are not zero, and the numbers of a partly
+analyzed scan are marked as "at least".
+
 ## How long results stay
 
 Without a period, for ever. The owner sets one; any member, for example a daily job, then
@@ -137,7 +164,7 @@ stays, however old it is.
 
 Organizations, projects, environments, runs, compositions, components and their declared
 versions, relationships, evidence (file, line, redacted line), findings, and the agent
-analysis if the scan had one. Jobs keep the source, the ref and a reason code. Prompt texts, full source and local paths are not. Values go
+analysis if the scan had one, and the owner and criticality given for an asset. Jobs keep the source, the ref and a reason code. Prompt texts, full source and local paths are not. Values go
 through the redaction of the scanner again, so this also applies to older files.
 
 What it cannot do: [limitations](limitations.md#result-store).

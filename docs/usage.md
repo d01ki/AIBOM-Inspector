@@ -258,6 +258,8 @@ aibom store push result.json --org acme --project shop
 ```
 
 `--with-findings` adds the list `findings` to the JSON; without it the file is as before.
+`stats.settings` names what the scan left out: ignored rules, disabled detectors, the
+confidence limit, and lockfiles.
 
 ### Ids for comparing and storing results
 

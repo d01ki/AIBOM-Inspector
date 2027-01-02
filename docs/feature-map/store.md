@@ -8,11 +8,12 @@ Scan results in PostgreSQL, separated by organization. Optional: nothing else ma
 
 - `aibom store migrate | org-create | grant | revoke | push | history | export`
 - `aibom store submit | jobs | cancel | worker | retention | prune`
+- `aibom store dashboard | findings | assets | describe-asset`
 - `aibom scan --with-findings -o`
 
 ## Source
 
-`src/aibom/store/`
+`src/aibom/store/`, its page in `src/aibom/store/web/`
 
 ## Depends on
 
@@ -30,7 +31,11 @@ A result is sent, listed, and comes back equal, by run or by time.
 
 - A job that fails, is cancelled or is taken over stores nothing and leaves no folder.
 
+- A finding that is gone stays unconfirmed if the later scan could not have shown it.
+
 ## Boundaries
+
+- The dashboard answers only requests for this computer, and only GET.
 
 - Another organization: not readable, not writable, not even by SQL or by reference.
 - A superuser is refused.
@@ -42,6 +47,8 @@ A result is sent, listed, and comes back equal, by run or by time.
 |---|---|
 | `pytest tests/test_store.py` | results, organizations and schema, against a temporary PostgreSQL server |
 | `pytest tests/test_store_jobs.py` | the queue, the worker with real processes, and retention |
+| `pytest tests/test_store_overview.py` | findings over time, search, and the local server |
+| `python scripts/verify_ui.py --fixture store` | the page in a browser, from a project to a line; names stay text |
 
 ## Expected results
 
@@ -60,8 +67,9 @@ released migration must not be edited, only followed by a new one.
 ```json verify
 {
   "id": "store",
-  "paths": ["src/aibom/store/*.py", "src/aibom/store/migrations/*.sql"],
-  "tests": ["tests/test_store.py", "tests/test_store_jobs.py"],
+  "paths": ["src/aibom/store/*.py", "src/aibom/store/migrations/*.sql",
+            "src/aibom/store/web/*", "scripts/verify_store_ui.py"],
+  "tests": ["tests/test_store.py", "tests/test_store_jobs.py", "tests/test_store_overview.py"],
   "smoke": [
     {
       "name": "the store explains itself without a database",
@@ -70,7 +78,7 @@ released migration must not be edited, only followed by a new one.
       "expect_output": "PostgreSQL"
     }
   ],
-  "ui": [],
+  "ui": ["store"],
   "manual": ["A worker job that clones a live repository (network)."]
 }
 ```

@@ -148,9 +148,13 @@ class OrgStore:
             composition="new" if fresh else "known", complete=complete,
         )
 
-    def place(self, project: str, environment: str, create: bool = False) -> tuple[Any, Any]:
+    def place(
+        self, project: str, environment: str | None, create: bool = False
+    ) -> tuple[Any, Any]:
         """The ids of a project and its environment, inside of an open transaction."""
         project_id = self._project(project, create)
+        if environment is None:
+            return project_id, None
         return project_id, self._environment(project_id, environment, create)
 
     def _project(self, slug: str, create: bool = False) -> Any:

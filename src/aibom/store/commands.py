@@ -28,6 +28,7 @@ from aibom.store.database import (
     set_retention,
 )
 from aibom.store.jobs import JobQueue
+from aibom.store.overview import MAX_ASSETS, Overview
 from aibom.store.results import MAX_HISTORY, MAX_RESULT_BYTES, OrgStore
 from aibom.store.worker import Limits, Worker
 
@@ -190,6 +191,113 @@ def worker(
         process.run(
             once=once, report=lambda line: console.print(line, soft_wrap=True, highlight=False)
         )
+
+
+@store_app.command("assets")
+def assets(
+    org: Organization,
+    search: Annotated[str, typer.Option("--search", "-s", help="Part of the name.")] = "",
+    project: Annotated[str | None, typer.Option("--project")] = None,
+    owner: Annotated[
+        str | None, typer.Option("--owner", help='Exact; "" finds assets without an owner.')
+    ] = None,
+    criticality: Annotated[str | None, typer.Option("--criticality")] = None,
+    kind: Annotated[str | None, typer.Option("--type")] = None,
+    limit: Annotated[int, typer.Option(min=1, max=MAX_ASSETS)] = 100,
+    output: Output = None,
+) -> None:
+    """Search the assets of an organization."""
+    with _errors():
+        with connect() as database:
+            found = Overview(OrgStore(database, org)).assets(
+                search=search, project=project, owner=owner, criticality=criticality, type=kind,
+                limit=limit,
+            )
+        if output is not None:
+            output.write_text(found.model_dump_json(indent=2), encoding="utf-8")
+    for row in found.assets:
+        console.print(
+            f"{escape(row.project)}  {row.type}  {escape(row.name)}  {row.asset_id}"
+            f"  owner: {escape(row.owner or 'none')}  criticality: {row.criticality or 'not set'}"
+            f"  in: {escape(', '.join(row.environments) or 'no latest scan')}",
+            soft_wrap=True, highlight=False,
+        )
+    console.print(f"{found.total} found, {len(found.assets)} shown")
+
+
+@store_app.command("describe-asset")
+def describe_asset(
+    asset: Annotated[str, typer.Argument(help="Asset id.")],
+    org: Organization,
+    project: Project,
+    owner: Annotated[str | None, typer.Option("--owner", help='"" clears it.')] = None,
+    criticality: Annotated[
+        str | None, typer.Option("--criticality", help='low|medium|high|critical; "" clears it.')
+    ] = None,
+) -> None:
+    """Say who is responsible for an asset and how much depends on it."""
+    with _errors():
+        if owner is None and criticality is None:
+            raise StoreError("give --owner or --criticality")
+        with connect() as database:
+            row = Overview(OrgStore(database, org)).describe(
+                project, asset, owner=owner, criticality=criticality
+            )
+    console.print(
+        f"{escape(row.name)}: owner {escape(row.owner or 'none')}, "
+        f"criticality {row.criticality or 'not set'}", soft_wrap=True,
+    )
+
+
+@store_app.command("findings")
+def findings(
+    org: Organization,
+    project: Project,
+    environment: Annotated[str, typer.Option("--environment", "-e")] = "default",
+    output: Output = None,
+) -> None:
+    """What became of each finding: open, resolved, or gone without a confirmation."""
+    with _errors():
+        with connect() as database:
+            found = Overview(OrgStore(database, org)).findings(project, environment)
+        if output is not None:
+            output.write_text(found.model_dump_json(indent=2), encoding="utf-8")
+    for item in found.findings:
+        back = f"  came back {item.reappeared}x" if item.reappeared else ""
+        why = f" ({item.reason})" if item.reason else ""
+        console.print(
+            f"{item.state.value}{why}  {item.finding.severity.value}  {item.finding.rule_id}  "
+            f"{escape(item.finding.entity_name or item.finding.title)}  "
+            f"since {item.first_seen.date()}{back}",
+            soft_wrap=True, highlight=False,
+        )
+    console.print(f"{found.collection.replace('_', ' ')}, {found.runs} run(s)")
+
+
+@store_app.command("dashboard")
+def dashboard(
+    org: Organization,
+    port: Annotated[int, typer.Option("--port", "-p", min=1, max=65535)] = 8765,
+) -> None:
+    """Show the store in a browser on this computer. Read only; not for other computers."""
+    with _errors():
+        try:
+            import uvicorn
+
+            from aibom.store.dashboard import HOST, create_dashboard
+        except ModuleNotFoundError:
+            raise StoreError('the dashboard needs: pip install "aibom[db,server]"') from None
+
+        @contextmanager
+        def open_store() -> Iterator[OrgStore]:
+            with connect() as database:
+                yield OrgStore(database, org)
+
+        with open_store():  # a wrong address or organization is an error here, not in the page
+            pass
+        console.print(f"open [bold]http://{HOST}:{port}[/bold] in your browser (Ctrl-C to stop)")
+        uvicorn.run(create_dashboard(open_store, org, port), host=HOST, port=port,
+                    log_level="warning")
 
 
 @store_app.command("push")

@@ -111,6 +111,8 @@ judgement of its own.
 - `jobs.py` is the queue, a table: `SKIP LOCKED` gives a job to one worker, and a lease
   that is checked in the transaction of the result keeps a lost worker from storing.
 - `worker.py` starts `scan_process.py` for each job, which calls the same `run_scan`.
+- `finding_history.py` follows each finding over the runs, by the key that `drift.py` uses.
+  `overview.py` has the queries; `dashboard.py` shows them on the loopback address.
 - `prune()` in the database is the only way to delete, by the period of the owner.
 
 The web API does not read or write the store, because it does not know who is asking.

@@ -384,6 +384,11 @@ text can confirm that it is the one in use. Read a report before publishing it.
 - A worker limits a scan by a process with limits, not by a container. The scanner runs
   nothing of what it scans, but git handles the repository in the same process group and
   with the network of the worker. Run the worker in a container of its own for more.
+- The history of findings goes back 100 scans of an environment. A finding about a prompt
+  or an agent is matched by its place in the order of the file, so one that is inserted
+  before it can make it look resolved and new.
+- What is ignored or left out is recorded since `stats.settings` exists. For older results
+  a finding that an ignored rule hid counts as resolved.
 - The memory limit is per process, and the limit of all files together is the one for
   cloned repositories. A member of an organization can falsify the progress of its jobs.
 - File names, component names and redacted code lines are stored, see above.

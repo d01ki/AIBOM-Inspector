@@ -95,6 +95,15 @@ class CacheUse(BaseModel):
     files_analyzed: int = 0
 
 
+class ScanSettings(BaseModel):
+    """What the caller left out, so that its absence is not read as a fix."""
+
+    ignore_rules: list[str] = Field(default_factory=list)
+    disabled_detectors: list[str] = Field(default_factory=list)
+    min_confidence: float = 0.0
+    lockfiles: bool = True
+
+
 class ScanStats(BaseModel):
     """What the scan actually did — proof of work for the UI and reports.
 
@@ -146,6 +155,9 @@ class ScanStats(BaseModel):
         default=None, description="Null for a scan without a cache, which is the default."
     )
     vuln_lookup: VulnLookup = Field(default_factory=VulnLookup)
+    settings: ScanSettings | None = Field(
+        default=None, description="Null for a result from before it was recorded."
+    )
     lockfiles_unparsed: list[str] = Field(
         default_factory=list,
         description=(

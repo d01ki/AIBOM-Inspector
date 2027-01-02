@@ -974,17 +974,25 @@ def _group_findings(findings: list[Finding]) -> dict[tuple[str, str, str], list[
     for finding in findings:
         if not _drift_finding(finding):
             continue
-        subject = finding.entity_name or finding.entity_id
-        evidence = finding.source_evidence[0] if finding.source_evidence else None
-        if subject:
-            groups[(finding.rule_id, "", subject)] = [finding]
-        elif evidence is not None:
-            # A regex match quotes the whole line, which an unrelated edit changes.
-            matched = evidence.snippet if evidence.kind == "ast" else evidence.matched_pattern
-            groups[(finding.rule_id, evidence.file, matched)].append(finding)
+        key = finding_key(finding)
+        if finding.entity_name or finding.entity_id:
+            groups[key] = [finding]
         else:
-            groups[(finding.rule_id, "", "")].append(finding)
+            groups[key].append(finding)
     return groups
+
+
+def finding_key(finding: Finding) -> tuple[str, str, str]:
+    """Rule, file and subject; the file only if the finding is about a place."""
+    subject = finding.entity_name or finding.entity_id
+    evidence = finding.source_evidence[0] if finding.source_evidence else None
+    if subject:
+        return (finding.rule_id, "", subject)
+    if evidence is not None:
+        # A regex match quotes the whole line, which an unrelated edit changes.
+        matched = evidence.snippet if evidence.kind == "ast" else evidence.matched_pattern
+        return (finding.rule_id, evidence.file, matched)
+    return (finding.rule_id, "", "")
 
 
 def _finding_text(finding: Finding) -> str:

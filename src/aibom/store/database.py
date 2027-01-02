@@ -22,16 +22,21 @@ if TYPE_CHECKING:
 DATABASE_URL = "AIBOM_DATABASE_URL"
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 _LOCK = 4_120_260_101  # any constant; keeps two migrations from running at once
-#: What a login may do.  There is no DELETE, and UPDATE only for the progress of a job.
+#: What a login may do.  There is no DELETE, and UPDATE only for the progress
+#: of a job and for what people say about an asset.
 _READ = ("organizations", "schema_migrations")
 _APPEND = (
     "projects", "environments", "assets", "asset_versions", "snapshots", "snapshot_components",
     "snapshot_relationships", "snapshot_signals", "evidence", "runs", "jobs",
+    "asset_details",
 )
-_PROGRESS = (
-    "state", "attempts", "not_before", "cancel_requested", "lease", "lease_until", "reason",
-    "run_id", "finished_at",
-)
+_CHANGE = {
+    "jobs": (
+        "state", "attempts", "not_before", "cancel_requested", "lease", "lease_until", "reason",
+        "run_id", "finished_at",
+    ),
+    "asset_details": ("owner", "criticality", "updated_at", "updated_by"),
+}
 
 
 class StoreError(Exception):
@@ -204,12 +209,17 @@ def _grant_tables(connection: psycopg.Connection[Any], login: str) -> None:
     sql = driver().sql
     who = sql.Identifier(login)
     for statement, tables in (("SELECT", _READ), ("SELECT, INSERT", _APPEND)):
-        names = sql.SQL(", ").join(sql.Identifier("aibom", table) for table in tables)
+        listed = sql.SQL(", ").join(sql.Identifier("aibom", table) for table in tables)
         connection.execute(
-            sql.SQL("GRANT {} ON {} TO {}").format(sql.SQL(statement), names, who)
+            sql.SQL("GRANT {} ON {} TO {}").format(sql.SQL(statement), listed, who)
         )
-    columns = sql.SQL(", ").join(sql.Identifier(name) for name in _PROGRESS)
-    connection.execute(sql.SQL("GRANT UPDATE ({}) ON aibom.jobs TO {}").format(columns, who))
+    for table, names in _CHANGE.items():
+        columns = sql.SQL(", ").join(sql.Identifier(name) for name in names)
+        connection.execute(
+            sql.SQL("GRANT UPDATE ({}) ON {} TO {}").format(
+                columns, sql.Identifier("aibom", table), who
+            )
+        )
     connection.execute(sql.SQL("GRANT USAGE ON SCHEMA aibom TO {}").format(who))
     connection.execute(
         sql.SQL(
