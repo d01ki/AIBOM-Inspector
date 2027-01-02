@@ -1,4 +1,7 @@
-"""The verify skill is a deliverable too: its metadata and eval cases are tested.
+"""A local verify skill, where there is one, agrees with ``scripts/verify.py``.
+
+The skill is not in the repository, so these tests are skipped in a fresh clone.
+The mapping itself is tested without it in ``test_verify_script.py``.
 
 The mechanical half of each eval case (which features a change maps to) is
 checked against the real feature map, so the skill's examples cannot drift from
@@ -17,6 +20,8 @@ from tests.test_feature_map import FEATURES, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / ".claude" / "skills" / "verify" / "SKILL.md"
+if not SKILL.is_file():
+    pytest.skip("no local verify skill", allow_module_level=True)
 CASES = json.loads(
     (SKILL.parent / "evals" / "cases.json").read_text(encoding="utf-8")
 )["cases"]
@@ -45,10 +50,6 @@ def test_skill_states_the_four_statuses_and_the_never_pass_rule() -> None:
     for status in ("PASS", "FAIL", "BLOCKED", "NOT RUN"):
         assert f"| {status} |" in text
     assert "Never report a check you did not run as PASS" in text
-
-
-def test_skill_statuses_match_the_script() -> None:
-    assert verify.STATUSES == ("PASS", "FAIL", "BLOCKED", "NOT RUN")
 
 
 def test_skill_links_resolve() -> None:
