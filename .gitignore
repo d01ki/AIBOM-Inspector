@@ -37,5 +37,10 @@ aibom-out/
 # Evidence written by scripts/verify.py and scripts/verify_ui.py
 verify-out/
 
+# Local working rules and skills for Claude Code; not part of the published project
+/CLAUDE.md
+/CLAUDE.local.md
+/.claude/
+
 # Pinned public repositories fetched for the Arsenal walkthrough
 /.arsenal-cache/

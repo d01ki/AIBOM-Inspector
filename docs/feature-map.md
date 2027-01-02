@@ -1,8 +1,7 @@
 # Feature map
 
 What this repository does, feature by feature, and how to **prove** each one
-works. It is the reference the [verify skill](../.claude/skills/verify/SKILL.md)
-and `scripts/verify.py` use to decide which checks a change needs. A change is
+works. `scripts/verify.py` uses it to decide which checks a change needs. A change is
 not "done" because it compiles or because an agent says so; it is done when the
 checks for every feature it touches have run and left evidence.
 
@@ -17,7 +16,7 @@ checks for every feature it touches have run and left evidence.
 | HTTP API | [server-api.md](feature-map/server-api.md) | FastAPI app, repo cloning, CORS |
 | Web UI | [web-ui.md](feature-map/web-ui.md) | `web/index.html` single-page app |
 | Benchmark | [benchmark.md](feature-map/benchmark.md) | ground truth, evaluators, competitor comparison |
-| Verification harness | [verification.md](feature-map/verification.md) | this map, `scripts/verify*.py`, the verify skill |
+| Verification harness | [verification.md](feature-map/verification.md) | this map, `scripts/verify*.py` |
 | Distribution | [distribution.md](feature-map/distribution.md) | packaging, Docker, launchers, CI/CD workflows |
 
 ## Conventions
@@ -72,5 +71,4 @@ slowest and most of its checks need a human (Docker, release, Pages).
 Update the feature file in the same PR as the behavior change. When a bug
 escapes, add the regression test to that feature's `tests` list. If the check
 can be decided mechanically, move it into a test or lint rule rather than
-adding prose here (see [the verify skill's failure-to-skill
-loop](../.claude/skills/verify/SKILL.md#failure-to-skill)).
+adding prose here.
